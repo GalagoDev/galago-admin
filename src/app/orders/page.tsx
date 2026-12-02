@@ -10,7 +10,6 @@ import { getOperationalExportWindow, isOrderInOperationalExportWindow } from "@/
 import { getLatestSheetDateLabel } from "@/lib/sheet-dates";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { formatPostalLocation } from "@/lib/bih-postal";
-import { confirmPostalAction } from "@/app/actions/postal-review";
 import { AutoPostalProgress } from "@/components/auto-postal-progress";
 import { pendingPostal as needsPostalBatch } from "@/lib/postal-automation";
 
@@ -38,13 +37,10 @@ export default async function OrdersPage({
   const pendingRows = new Set(unresolvedOrderRisks(riskAssessments).map((risk) => risk.sheetRowNumber));
   const pendingNames = orders.filter((order) => pendingRows.has(order.sheetRowNumber)).slice(0, 8).map((order) => order.primalac).join(", ");
   const postalChecks = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) }));
-  const postalIssues = postalChecks.filter(x => x.check.reason && x.check.automated === "check");
+  const postalIssues = postalChecks.filter(x => x.check.reason && x.check.automated === "check" && x.check.assessedVersion === "zip3");
   const pendingPostal = postalChecks.filter(x => needsPostalBatch(x.row));
   const fixed = postalChecks.filter(x => x.check.automated === "fixed").length;
-  const kept = postalChecks.filter(x => x.check.automated === "kept").length;
-  const notice = params.error === "postal" ? { tone: "error", text: "ZIP nije sačuvan. Provjeri broj u imeniku i pokušaj ponovo na osvježenom redu." }
-    : params.postal === "saved" ? { tone: "success", text: "Provjereni ZIP je sačuvan." }
-    : params.error
+  const notice = params.error
     ? { tone: "error", text: params.error === "invalid-risk-decision" ? "Nevažeći odabir narudžbe." : "Odluka nije sačuvana. Osvježite listu i pokušajte ponovo." }
     : params.risk === "approve-all"
       ? { tone: "success", text: `Potvrđeno za slanje: ${Math.max(0, Math.min(1000, Number(params.count) || 0))} narudžbi.` }
@@ -78,29 +74,14 @@ export default async function OrdersPage({
               {notice.text}
             </div>
           ) : null}
-          {pendingPostal.length || postalIssues.length || fixed || kept ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
+          {pendingPostal.length || postalIssues.length || fixed ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
             {pendingPostal.length ? <AutoPostalProgress batchKey={pendingPostal.map(x=>x.check.stamp).join(":")} count={pendingPostal.length} exportCycle={exportReview}/> : null}
-            {kept ? <p className="text-sm text-neutral-400">Zadržan važeći ZIP bez potvrde mjesta: {kept}</p> : null}
             {fixed ? <details className="text-sm text-neutral-300"><summary className="cursor-pointer">Automatski ispravljeno: {fixed}</summary>
               {postalChecks.filter(x=>x.check.automated === "fixed").map(({row})=><p key={row.sheetRowNumber}>{row.primalac}: {row.postalReview?.split(":")[3] || "bez ZIP-a"} → {formatPostalLocation(row.grad)}</p>)}
             </details> : null}
-            {postalIssues.length ? <h2 className="mt-2 font-semibold text-amber-200">Nije moguće pouzdano odrediti ZIP ({postalIssues.length})</h2> : null}
-            <ul className="divide-y divide-white/10">{postalIssues.map(({ row, check }) =>
-              <li key={row.sheetRowNumber} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                <div className="min-w-0 break-words"><strong>{row.primalac}</strong> · red {row.sheetRowNumber}
-                  <p>Izvor: {[check.source?.city, check.source?.zip].filter(Boolean).join(" · ") || "provjeri originalnu adresu"} · U tabeli: {row.grad ? formatPostalLocation(row.grad) : "bez ZIP-a"}</p>
-                  <p className="text-neutral-400">{row.adresa}</p>
-                  <p className="text-amber-200">{check.reason}</p>
-                  {check.candidates.length ? <p className="text-neutral-400">Imenik: {check.candidates.join(", ")}</p> : null}
-                </div>
-                <form action={confirmPostalAction} className="flex flex-wrap items-center gap-2">
-                  <input type="hidden" name="stamp" value={check.stamp}/><input type="hidden" name="view" value={exportReview ? "export" : ""}/>
-                  <input name="zip" required pattern="[0-9]{5}" inputMode="numeric" maxLength={5} aria-label={`Provjereni ZIP: ${row.primalac}`}
-                    defaultValue={check.suggested}
-                    className="w-24 rounded border border-white/20 bg-neutral-950 px-3 py-2" />
-                  <button className="rounded border border-amber-300/40 px-3 py-2 text-amber-100">Potvrdi ZIP</button>
-                </form>
-              </li>)}</ul>
+            {postalIssues.length ? <details className="text-sm text-amber-200"><summary className="cursor-pointer">Adresa nije razriješena za izvoz: {postalIssues.length}</summary>
+              {postalIssues.map(({row,check}) => <p key={row.sheetRowNumber}>{row.primalac}: {check.reason}</p>)}
+            </details> : null}
           </section> : null}
         </>
       }

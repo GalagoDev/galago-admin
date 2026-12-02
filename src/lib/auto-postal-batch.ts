@@ -30,8 +30,8 @@ async function reviewBatch(selected: SheetOrderRow[], history: SheetOrderRow[]) 
     const past = delivered.get(addressKey(row)) || new Set<string>();
     return { row, recovered, past, update: planPostal(row, recovered, past) };
   });
-  const needsAI = planned.filter(p => p.update.review.startsWith("zip2:check:"));
-  const saved = await persistPostalBatch(planned.filter(p => !p.update.review.startsWith("zip2:check:")).map(p=>p.update));
+  const needsAI = planned.filter(p => p.update.review.startsWith("zip3:check:"));
+  const saved = await persistPostalBatch(planned.filter(p => !p.update.review.startsWith("zip3:check:")).map(p=>p.update));
   if (needsAI.length) {
     // The model reads address fragments only. Never ask it for a ZIP or use a guessed town.
     const inputs = needsAI.map(({row,recovered}, i) => ({i, place:(sheetPostalReview(row).source || recovered)?.city || "",

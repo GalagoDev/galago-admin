@@ -56,7 +56,7 @@ function normalizeDraft(
   const extracted = parseTelegramArticleAndAmount(order.artikal);
   const modelAmount = cleanup(order.ukupanIznos).match(/\d+(?:[.,]\d{1,2})?/)?.[0]?.replace(",", ".") || "";
   const amount = override.amount || modelAmount || extracted.amount;
-  const grad = intakeZip(postalSource);
+  const grad = intakeZip(postalSource, order.adresa);
   const modelPackageCount = cleanup(order.brojPaketa).match(/^\d{1,2}$/)?.[0] || "";
   const parsedModelPackageCount = Number(modelPackageCount);
   const brojPaketa = parseTelegramPackageCount(sourceText)

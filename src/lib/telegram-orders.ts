@@ -1,6 +1,6 @@
 import { BIH_POSTAL_CODES, detectPostalFromText, normalizeBosnianText } from "./bih-postal.ts";
 import { isUsableOrderPhone, normalizeOrderPhone, phoneCandidatesFromText } from "./order-phone.ts";
-import { inspectPostal, type PostalSource } from "./order-postal.ts";
+import type { PostalSource } from "./order-postal.ts";
 
 export type TelegramOrderDraft = {
   postalSource?: PostalSource;
@@ -291,7 +291,6 @@ export function formatTelegramOrderPreview(order: TelegramOrderDraft) {
     `Primalac: ${order.primalac || "-"}`,
     `Broj telefona: ${order.brojTelefona || "-"}`,
     `Grad: ${order.grad || "-"}${order.postalSource?.city ? " · " + order.postalSource.city : ""}`,
-    ...(order.postalSource && inspectPostal(order.grad, order.postalSource).reason ? ["Provjeri ZIP u admin panelu prije slanja."] : []),
     `Adresa: ${order.adresa || "-"}`,
     `Artikal: ${order.artikal || "-"}`,
     `Broj paketa: ${order.brojPaketa || "1"}`,

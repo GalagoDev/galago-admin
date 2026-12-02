@@ -110,6 +110,11 @@ export function codesForDeliveryPlace(place: string) {
   return [...(deliveryCodes.get(normalizeBosnianText(place)) || [])];
 }
 
+const preferredDeliveryCodes = new Map(Object.entries(PREFERRED_POSTAL_CODES).map(([name, zip]) => [normalizeBosnianText(name), zip]));
+export function preferredDeliveryZip(city: string) {
+  return preferredDeliveryCodes.get(normalizeBosnianText(city)) || "";
+}
+
 export function isDirectoryZip(zip: string) {
   return /^\d{5}$/.test(zip) && placeByPostalCode.has(zip);
 }

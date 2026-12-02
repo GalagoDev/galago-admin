@@ -96,12 +96,9 @@ async function createExport(request: Request, scanned = false): Promise<Response
       : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: REVIEW_PATH } });
   }
 
-  if (orders.some(order => sheetPostalReview(order).reason)) {
-    const redirect = "/orders?view=export&exportError=postal&refresh=1#postal-review";
-    return request.headers.get("Accept")?.includes("application/json")
-      ? Response.json({ redirect }, { status: 409, headers: RESPONSE_HEADERS })
-      : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: redirect } });
-  }
+  const unresolved = orders.filter(order => sheetPostalReview(order).reason);
+  if (unresolved.length) return exportError(request,
+    `Excel nije izvezen: iz dostupnih podataka nije moguće pouzdano odrediti dostavni ZIP za: ${unresolved.map(o => o.primalac).join(", ")}. Nijedna narudžba nije označena kao poslana.`, 422);
 
   const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...orders.map(toExportRow)]);
   // Phone identifiers must survive Excel display, resaving and courier import as literal digits.

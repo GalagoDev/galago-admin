@@ -6,8 +6,7 @@ import { planOrderRiskDecisions, type OrderRiskDecision, type OrderRiskReference
 import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getTargetWorkdayLabel } from "@/lib/order-workday";
 import { postalOwner, type PostalSource } from "@/lib/order-postal";
-import { canConfirmPostal, postalStamp, sheetPostalReview } from "@/lib/sheet-postal-review";
-import { isDirectoryZip } from "@/lib/bih-postal";
+import { postalStamp } from "@/lib/sheet-postal-review";
 import type { PostalUpdate } from "@/lib/postal-automation";
 
 const SHEET_NAME = "Orders";
@@ -469,22 +468,6 @@ export async function setOrderRiskDecision(reference: OrderRiskReference, decisi
   return setOrderRiskDecisions([reference], decision);
 }
 
-export async function confirmSheetPostal(stamp: string, zip: string) {
-  if (!isDirectoryZip(zip) || !/^[a-f0-9]{64}$/.test(stamp)) throw new Error("Invalid ZIP review.");
-  const { sheets, spreadsheetId } = getSheetsClient();
-  const result = await sheets.spreadsheets.values.get({ spreadsheetId, range: "'Orders'!A:R" });
-  const rows = parseSheetOrderRows(SHEET_NAME, result.data.values || []);
-  const matches = rows.filter(row => postalStamp(row) === stamp);
-  if (matches.length !== 1 || matches[0].appStatus || matches[0].deliveredChecked) throw new Error("Order changed.");
-  const row = matches[0];
-  const { source, candidates } = sheetPostalReview(row);
-  if (!canConfirmPostal(zip, source, candidates)) throw new Error("ZIP does not match delivery locality.");
-  await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data: [
-    { range: `'Orders'!C${row.sheetRowNumber}`, values: [[zip]] },
-    { range: `'Orders'!R${row.sheetRowNumber}`, values: [[postalStamp(row, zip)]] },
-  ] } });
-  invalidateSheetCache(SHEET_NAME);
-}
 
 export async function persistPostalBatch(updates: PostalUpdate[]) {
   if (!updates.length) return 0;

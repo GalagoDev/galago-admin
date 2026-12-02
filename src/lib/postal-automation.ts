@@ -1,5 +1,5 @@
 import { BIH_POSTAL_CODES, codesForDeliveryPlace, isDirectoryZip, lookupPlaceByPostalCode, normalizeBosnianText as norm } from "./bih-postal.ts";
-import routing from "./bih-settlement-routing.json" with { type: "json" };
+import { defaultDeliveryZip, settlementZip } from "./postal-routing.ts";
 import { postalOwner, type PostalSource } from "./order-postal.ts";
 import { postalStamp, sheetPostalReview } from "./sheet-postal-review.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
@@ -7,28 +7,6 @@ import type { SheetOrderRow } from "./google-sheets.ts";
 export type PostalHint = { city: string; quote: string };
 export type PostalUpdate = { before: string; previousReview: string; number: number; zip: string; evidence: string; review: string };
 export const POSTAL_BATCH_SIZE = 24;
-const settlements: Record<string,string[][]> = routing;
-// Verified against the printed name in the BH Post handbook, p. 214: the PDF text layer reads VIKIDI.
-const printedPlaceKeys: Record<string, string> = { vikici: "vikidi" };
-
-// The historical handbook has a broken capital Ć glyph. Use it only with corroborating
-// municipality and a ZIP that still exists in the current directory, never for a street name.
-function settlementZip(address: string, municipality: string) {
-  const codes = new Set<string>();
-  const towns = [norm(municipality), norm(municipality.replace(/ć/ig,"d"))];
-  for (const field of address.split(/[,;\n]/)) {
-    const place = field.trim().replace(/\s+b\.?\s*b\.?$/iu,"").trim();
-    if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
-    const key = norm(place);
-    const keys = new Set([key,norm(place.replace(/ć/ig,"d"))]);
-    if (Object.hasOwn(printedPlaceKeys,key)) keys.add(printedPlaceKeys[key]);
-    for (const k of keys) {
-      const options = Object.hasOwn(settlements,k) ? settlements[k] : [];
-      for (const [code,town] of options) if (towns.includes(town) && isDirectoryZip(code)) codes.add(code);
-    }
-  }
-  return codes.size === 1 ? [...codes][0] : "";
-}
 
 export function pendingPostal(row: SheetOrderRow) {
   const c = sheetPostalReview(row);
@@ -36,7 +14,7 @@ export function pendingPostal(row: SheetOrderRow) {
     const routed = settlementZip(row.adresa, lookupPlaceByPostalCode(row.grad) || "");
     if (routed && routed !== row.grad) return true;
   }
-  return !!c.reason && c.automated !== "check";
+  return !!c.reason && !(c.automated === "check" && c.assessedVersion === "zip3");
 }
 
 // Accept a model's spelling repair only when one directory name is exactly one edit away.
@@ -77,30 +55,34 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const city = written ? namedPlace(written, hint) : street.city;
   const candidates = codesForDeliveryPlace(city);
   const printed = source?.zip || "";
-  const unique = candidates.length === 1 ? candidates[0] : "";
   const history = deliveredZips.size === 1 ? [...deliveredZips][0] : "";
-  const legacy = !row.postalEvidence && !row.postalReview && !source &&
-    (row.receivedAt ? Date.parse(row.receivedAt) < Date.UTC(2026,11,2,9,42) :
-      /^(\d\d)\/(\d\d)\/(\d{4})$/.test(row.dateLabel) && row.dateLabel.split("/").reverse().join("-") <= "2026-12-02");
   let zip = row.grad;
   let status = "check";
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
+  const municipality = city || (!source && !written && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
+  const routed = municipality ? settlementZip(row.adresa,municipality) : "";
+  if (routed && !candidates.includes(routed)) candidates.push(routed);
   const historyConflict = deliveredZips.size > 1 || (history && candidates.length && !candidates.includes(history));
   const addressConflict = written && street.city && candidates.length && !codesForDeliveryPlace(street.city).some(c => candidates.includes(c));
-  const routed = !source && !written && !street.conflict && isDirectoryZip(row.grad) ? settlementZip(row.adresa,lookupPlaceByPostalCode(row.grad) || "") : "";
   if (!source?.uncertain && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
-    if (routed && (!history || history === routed) && (!candidates.length || candidates.includes(routed))) finish(routed);
-    else if (candidates.length && !(printed && isDirectoryZip(printed) && !candidates.includes(printed))) {
+    if (routed) {
+      if ((!printed || printed === routed) && (!history || history === routed)) finish(routed);
+    }
+    else if (candidates.length && (!printed || candidates.includes(printed))) {
+      const fallback = candidates.length === 1 ? candidates[0] :
+        (!written || norm(city) === norm(written)) ? defaultDeliveryZip(city) : "";
       const choice = candidates.includes(printed) ? printed : history && candidates.includes(history) ? history :
-        unique || (candidates.includes(row.grad) ? row.grad : "");
+        (candidates.includes(row.grad) ? row.grad : "") || fallback;
       if (choice && (!history || history === choice)) finish(choice);
     } else if (!written && !city && history && (!printed || printed === history)) finish(history);
     else if (!written && !city && printed && isDirectoryZip(printed) && printed === row.grad && !history) status = "kept";
-    else if (!written && !city && !printed && !deliveredZips.size && legacy && isDirectoryZip(zip) && hint && !hint.city && !hint.quote) status = "kept";
+    else if (!written && !city && !printed && !deliveredZips.size && !row.postalEvidence && isDirectoryZip(zip) && hint &&
+        !(hint.quote && hint.city && codesForDeliveryPlace(hint.city).length && !codesForDeliveryPlace(hint.city).includes(zip) &&
+          (" " + norm(row.adresa) + " ").includes(" " + norm(hint.quote) + " "))) status = "kept";
   }
   const after = { ...row, grad: zip, postalEvidence: evidence };
   return { before: previous.stamp, previousReview: row.postalReview || "", number: row.sheetRowNumber, zip, evidence,
-    review: "zip2:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) : "") };
+    review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) : "") };
 }
 
 export function deliveredAddressIndex(rows: SheetOrderRow[]) {

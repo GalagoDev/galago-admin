@@ -11,13 +11,14 @@ export function postalStamp(row: SheetOrderRow, zip = row.grad) {
 
 export function sheetPostalReview(row: SheetOrderRow) {
   const source = readPostalSource(row.postalEvidence || "", row.primalac, row.brojTelefona, row.adresa, row.sourceId);
-  const result = inspectPostal(row.grad, source);
+  const result = inspectPostal(row.grad, source, row.adresa);
   const stamp = postalStamp(row);
   const [tag, status, signature] = (row.postalReview || "").split(":");
-  const automated = tag === "zip2" && signature === stamp ? status : "";
+  const automated = (tag === "zip2" || tag === "zip3") && signature === stamp ? status : "";
   if ((row.postalReview === stamp || ["matched", "fixed", "kept"].includes(automated))
-      && canConfirmPostal(row.grad, source, result.candidates)) result.reason = "";
-  return { ...result, source, stamp, automated };
+      && canConfirmPostal(row.grad, source, result.candidates)
+      && (!result.routed || result.routed === row.grad)) result.reason = "";
+  return { ...result, source, stamp, automated, assessedVersion: signature === stamp ? tag : "" };
 }
 
 export function canConfirmPostal(zip: string, source: ReturnType<typeof readPostalSource>, candidates: string[]) {

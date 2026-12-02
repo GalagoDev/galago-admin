@@ -1,4 +1,5 @@
 import { codesForDeliveryPlace, isDirectoryZip, normalizeBosnianText } from "./bih-postal.ts";
+import { defaultDeliveryZip, settlementZip } from "./postal-routing.ts";
 
 export type PostalSource = { city: string; zip: string; uncertain?: boolean };
 export type SavedPostalSource = PostalSource & { owner: string };
@@ -40,23 +41,30 @@ export function textPostalSource(text: string, transcribedCity: string, transcri
   return { city: [...cities.values()].join(" / "), zip: [...zips].join(" / "), uncertain: needsContext || cities.size > 1 || zips.size > 1 };
 }
 
-export function intakeZip(source: PostalSource) {
+export function intakeZip(source: PostalSource, address = "") {
   if (source.uncertain) return "";
-  if (source.zip) return /^\d{5}$/.test(source.zip) ? source.zip : "";
-  const codes = codesForDeliveryPlace(source.city);
-  return codes.length === 1 ? codes[0] : "";
+  const routed = settlementZip(address, source.city);
+  if (source.zip) {
+    if (!isDirectoryZip(source.zip) || (routed && routed !== source.zip)) return "";
+    const codes = codesForDeliveryPlace(source.city);
+    return !codes.length || routed === source.zip || codes.includes(source.zip) ? source.zip : "";
+  }
+  return routed || defaultDeliveryZip(source.city);
 }
 
-export function inspectPostal(zip: string, source: PostalSource | null) {
+export function inspectPostal(zip: string, source: PostalSource | null, address = "") {
   const candidates = source ? codesForDeliveryPlace(source.city) : [];
+  const routed = source?.city ? settlementZip(address, source.city) : "";
+  if (routed && !candidates.includes(routed)) candidates.push(routed);
   let reason = "";
   if (source?.uncertain) reason = "Izvorni podaci o mjestu ili ZIP-u nisu jednoznačni.";
   else if (!isDirectoryZip(zip)) reason = "ZIP nedostaje ili nije u imeniku.";
   else if (!source?.city) reason = "Nema izvornog mjesta za poređenje.";
   else if (!candidates.length) reason = "Izvorno mjesto nije prepoznato u imeniku.";
   else if (!candidates.includes(zip)) reason = "Upisani ZIP ne pripada izvornom mjestu.";
+  else if (routed && routed !== zip) reason = "ZIP se razlikuje od dostavnog broja za naselje.";
   else if (source.zip && source.zip !== zip) reason = "Upisani ZIP se razlikuje od izvornog.";
-  else if (!source.zip && candidates.length > 1) reason = "Mjesto ima više poštanskih brojeva, a kupac nije naveo ZIP.";
+  else if (!source.zip && !routed && candidates.length > 1 && zip !== defaultDeliveryZip(source.city)) reason = "Mjesto ima više poštanskih brojeva.";
   const suggested = source?.uncertain ? "" : source?.zip && candidates.includes(source.zip) ? source.zip : candidates.length === 1 ? candidates[0] : "";
-  return { reason, candidates, suggested };
+  return { reason, candidates, suggested, routed };
 }

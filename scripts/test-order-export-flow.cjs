@@ -168,7 +168,9 @@ async function expectRedirect(run, location) {
   rows[1].grad = "99999";
   const evidence = rows[1].postalEvidence;
   rows[1].postalEvidence = "";
-  assert.equal((await get()).status, 303, "manual check does not allow unknown codes");
+  const unknown = await get(true);
+  assert.equal(unknown.status, 422, "never export an unknown code or a partial list");
+  assert.match((await unknown.json()).error, /Safe Buyer/);
   assert.equal(exportMarkers.length, 1);
   rows[1].postalEvidence = evidence;
   rows[1].grad = "71000";
@@ -239,7 +241,16 @@ async function expectRedirect(run, location) {
   assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},new Set(),{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
   assert.equal(planPostal(base,{city:"Gorazdee",zip:""},new Set(),{city:"Goražde",quote:"Gorazdee"}).review.split(":")[1],"check");
   assert.equal(planPostal(base,{city:"Tuzla",zip:"71000"},new Set()).review.split(":")[1],"check");
-  assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,new Set(),{city:"",quote:""}).review.split(":")[1],"check");
+  assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,new Set(),{city:"",quote:""}).review.split(":")[1],"kept");
+  const oldCheck = {...base, grad:"", adresa:"Tomasica bb"};
+  oldCheck.postalEvidence = JSON.stringify({city:"Prijedor",zip:"",owner:postalOwner(oldCheck.primalac,oldCheck.brojTelefona,oldCheck.adresa,oldCheck.sourceId)});
+  oldCheck.postalReview = "zip2:check:" + postalStamp(oldCheck);
+  assert.ok(pendingPostal(oldCheck), "reprocess rows held by the old rule");
+  const corrected = planPostal(oldCheck,undefined,new Set());
+  assert.equal(corrected.zip, "79102");
+  assert.equal(sheetPostalReview({...oldCheck,grad:corrected.zip,postalReview:corrected.review}).reason,"");
+  assert.equal(planPostal({...base,grad:"71000",adresa:"Ulica Primjer 45"},undefined,new Set(),{city:"",quote:""}).zip,"71000");
+  assert.equal(planPostal({...base,grad:"79101",adresa:"Tomasica bb"},{city:"Prijedor",zip:"79101"},new Set()).review.split(":")[1], "check");
   console.log("Export flow passed: structured errors, review redirect, exact cycle, multi-date approval, exclusion, download control and XLSX output. No live data accessed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => {
   if (originalAppPassword === undefined) delete process.env.APP_PASSWORD;
