@@ -231,6 +231,10 @@ async function expectRedirect(run, location) {
   assert.equal(await runPostalBatch(bulk,rows),0,"no repeated calls for unchanged rows");
   const base = {...bulk[0],postalReview:""};
   assert.equal(planPostal({...base,grad:"77000",adresa:"Vikići bb"},undefined,new Set()).zip,"77203");
+  const asciiVillage = {...base,grad:"77000",adresa:"Vikici bb"};
+  asciiVillage.postalReview = "zip2:kept:" + postalStamp(asciiVillage);
+  assert.ok(pendingPostal(asciiVillage),"a previously retained code is rechecked when routing evidence becomes available");
+  assert.equal(planPostal(asciiVillage,undefined,new Set()).zip,"77203");
   assert.equal(planPostal({...base,grad:"99999"},undefined,new Set(),{city:"Sarajevo",quote:"Invented"}).review.split(":")[1],"check");
   assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},new Set(),{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
   assert.equal(planPostal(base,{city:"Gorazdee",zip:""},new Set(),{city:"Goražde",quote:"Gorazdee"}).review.split(":")[1],"check");

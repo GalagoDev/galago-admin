@@ -12,6 +12,7 @@ import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { formatPostalLocation } from "@/lib/bih-postal";
 import { confirmPostalAction } from "@/app/actions/postal-review";
 import { AutoPostalProgress } from "@/components/auto-postal-progress";
+import { pendingPostal as needsPostalBatch } from "@/lib/postal-automation";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -38,7 +39,7 @@ export default async function OrdersPage({
   const pendingNames = orders.filter((order) => pendingRows.has(order.sheetRowNumber)).slice(0, 8).map((order) => order.primalac).join(", ");
   const postalChecks = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) }));
   const postalIssues = postalChecks.filter(x => x.check.reason && x.check.automated === "check");
-  const pendingPostal = postalChecks.filter(x => x.check.reason && x.check.automated !== "check");
+  const pendingPostal = postalChecks.filter(x => needsPostalBatch(x.row));
   const fixed = postalChecks.filter(x => x.check.automated === "fixed").length;
   const kept = postalChecks.filter(x => x.check.automated === "kept").length;
   const notice = params.error === "postal" ? { tone: "error", text: "ZIP nije sačuvan. Provjeri broj u imeniku i pokušaj ponovo na osvježenom redu." }

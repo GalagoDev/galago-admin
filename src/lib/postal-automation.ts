@@ -8,6 +8,8 @@ export type PostalHint = { city: string; quote: string };
 export type PostalUpdate = { before: string; previousReview: string; number: number; zip: string; evidence: string; review: string };
 export const POSTAL_BATCH_SIZE = 24;
 const settlements: Record<string,string[][]> = routing;
+// Verified against the printed name in the BH Post handbook, p. 214: the PDF text layer reads VIKIDI.
+const printedPlaceKeys: Record<string, string> = { vikici: "vikidi" };
 
 // The historical handbook has a broken capital Ć glyph. Use it only with corroborating
 // municipality and a ZIP that still exists in the current directory, never for a street name.
@@ -17,7 +19,9 @@ function settlementZip(address: string, municipality: string) {
   for (const field of address.split(/[,;\n]/)) {
     const place = field.trim().replace(/\s+b\.?\s*b\.?$/iu,"").trim();
     if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
-    const keys = new Set([norm(place),norm(place.replace(/ć/ig,"d"))]);
+    const key = norm(place);
+    const keys = new Set([key,norm(place.replace(/ć/ig,"d"))]);
+    if (Object.hasOwn(printedPlaceKeys,key)) keys.add(printedPlaceKeys[key]);
     for (const k of keys) {
       const options = Object.hasOwn(settlements,k) ? settlements[k] : [];
       for (const [code,town] of options) if (towns.includes(town) && isDirectoryZip(code)) codes.add(code);
@@ -28,6 +32,10 @@ function settlementZip(address: string, municipality: string) {
 
 export function pendingPostal(row: SheetOrderRow) {
   const c = sheetPostalReview(row);
+  if (c.automated === "kept" && !row.postalEvidence) {
+    const routed = settlementZip(row.adresa, lookupPlaceByPostalCode(row.grad) || "");
+    if (routed && routed !== row.grad) return true;
+  }
   return !!c.reason && c.automated !== "check";
 }
 
