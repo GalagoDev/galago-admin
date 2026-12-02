@@ -18,7 +18,7 @@ const PREFERRED_POSTAL_CODES: Record<string, string> = {
   bugojno: "70230",
   trebinje: "89101",
   doboj: "74000",
-  prijedor: "79101",
+  prijedor: "79102",
   zivinice: "75270",
   podgajevi: "75272",
   "Đurđevik": "75272",

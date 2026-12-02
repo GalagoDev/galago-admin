@@ -87,6 +87,7 @@ assert.equal(textPostalSource("Tuzla\nSDS 75000", "Tuzla", "75000").zip, "", "ne
 assert.equal(intakeZip(textPostalSource("Tuzla\nSDS 12345", "Tuzla", "")), "75000");
 assert.equal(inspectPostal("75000", {city:"Tuzla",zip:""}).reason, "");
 const prijedor = textPostalSource("Kupac\nTomasica bb\nPrijedor\nArtikal\nsds 89","Prijedor","");
+assert.equal(intakeZip(prijedor,"Ulica 12"),"79102");
 assert.equal(intakeZip(prijedor,"Tomasica bb"),"79102");
 assert.equal(inspectPostal("79102",prijedor,"Tomašica bb").reason,"");
 assert.ok(inspectPostal("79101",prijedor,"Tomašica bb").reason);
