@@ -64,7 +64,13 @@ async function persist(references, decision) {
   return { count: updates.length, decision };
 }
 const originalLoad = Module._load;
+let aiCalls = 0;
 Module._load = function (request, parent, isMain) {
+  if (request === "openai") return class { chat = {completions:{create:async input=>{
+    aiCalls++;
+    const entries = JSON.parse(input.messages[1].content);
+    return {choices:[{message:{content:JSON.stringify({rows:entries.map(({i})=>({i,city:"",quote:""}))})}}]};
+  }}}; };
   if (request === "next/navigation") return { redirect };
   if (request === "@/lib/expressone-returns") return { getExpressOneReturnRiskContacts: () => carrierReturns };
   if (request === "next/cache") return { revalidatePath: () => {} };
@@ -77,6 +83,14 @@ Module._load = function (request, parent, isMain) {
     isActiveOrderRow: (row) => !row.deliveredChecked && !/^(delivered|returned|duplicate):/.test(row.appStatus),
   };
   if (request === "@/lib/google-orders") return {
+    persistPostalBatch: async updates => {
+      for (const u of updates) {
+        const r = rows.find(r=>r.sheetRowNumber === u.number);
+        assert.equal(postalStamp(r),u.before);
+        Object.assign(r,{grad:u.zip,postalEvidence:u.evidence,postalReview:u.review});
+      }
+      return updates.length;
+    },
     setOrderRiskDecision: (reference, decision) => persist([reference], decision),
     setOrderRiskDecisions: persist,
     markLastExportedOrder: async (...args) => { if (markerError) throw new Error("private marker failure"); exportMarkers.push(args); },
@@ -138,9 +152,11 @@ async function expectRedirect(run, location) {
   for (const bad of ["Sarajevo", "99999", "75000"]) {
     rows[1].grad = bad;
     const invalidZip = await get(true);
-    assert.equal(invalidZip.status, 409);
-    assert.match((await invalidZip.json()).redirect, /#postal-review$/);
+    assert.equal(invalidZip.status, 200);
+    assert.equal(rows[1].grad,"71000", "recover source before writing the actual export");
+    exportMarkers.pop();
   }
+  rows[1].grad = "75000";
   rows[1].postalReview = postalStamp(rows[1]);
   assert.ok(sheetPostalReview(rows[1]).reason, "a signed ZIP must still match the original municipality");
   const legacy = { ...rows[1], postalEvidence: "", postalReview: "" };
@@ -150,8 +166,11 @@ async function expectRedirect(run, location) {
   assert.ok(sheetPostalReview({ ...legacy, adresa: "Other street" }).reason, "editing the address invalidates confirmation");
   assert.ok(sheetPostalReview({ ...rows[1], grad:"71000", primalac:"Another recipient" }).reason);
   rows[1].grad = "99999";
+  const evidence = rows[1].postalEvidence;
+  rows[1].postalEvidence = "";
   assert.equal((await get()).status, 303, "manual check does not allow unknown codes");
   assert.equal(exportMarkers.length, 1);
+  rows[1].postalEvidence = evidence;
   rows[1].grad = "71000";
   for (const invalid of ["", "+387 62 123 45", "067 123 456"]) {
     rows[1].brojTelefona = invalid;
@@ -201,6 +220,22 @@ async function expectRedirect(run, location) {
   const saved = rows.splice(0);
   assert.equal((await get(true)).status, 404);
   rows.push(...saved);
+  const {runPostalBatch} = require("../src/lib/auto-postal-batch.ts");
+  const {pendingPostal,planPostal} = require("../src/lib/postal-automation.ts");
+  const bulk = Array.from({length:200},(_,i)=>({...legacy,sheetRowNumber:100+i, postalReview:"", sourceId:"old:"+i, grad:"80101"}));
+  rows.push(...bulk);
+  const calls = aiCalls;
+  while (bulk.some(pendingPostal)) await runPostalBatch(bulk,rows);
+  assert.equal(aiCalls-calls,9,"200 legacy addresses reviewed in batches, not one AI request per buyer");
+  assert.ok(bulk.every(r=>sheetPostalReview(r).automated==="kept" && !sheetPostalReview(r).reason));
+  assert.equal(await runPostalBatch(bulk,rows),0,"no repeated calls for unchanged rows");
+  const base = {...bulk[0],postalReview:""};
+  assert.equal(planPostal({...base,grad:"77000",adresa:"Vikići bb"},undefined,new Set()).zip,"77203");
+  assert.equal(planPostal({...base,grad:"99999"},undefined,new Set(),{city:"Sarajevo",quote:"Invented"}).review.split(":")[1],"check");
+  assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},new Set(),{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
+  assert.equal(planPostal(base,{city:"Gorazdee",zip:""},new Set(),{city:"Goražde",quote:"Gorazdee"}).review.split(":")[1],"check");
+  assert.equal(planPostal(base,{city:"Tuzla",zip:"71000"},new Set()).review.split(":")[1],"check");
+  assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,new Set(),{city:"",quote:""}).review.split(":")[1],"check");
   console.log("Export flow passed: structured errors, review redirect, exact cycle, multi-date approval, exclusion, download control and XLSX output. No live data accessed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => {
   if (originalAppPassword === undefined) delete process.env.APP_PASSWORD;

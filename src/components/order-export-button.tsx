@@ -30,15 +30,26 @@ export function OrderExportButton({ label }: { label: string }) {
     setDownload(null);
     const abort = new AbortController();
     controller.current = abort;
-    const timeout = window.setTimeout(() => abort.abort(), 120_000);
+    let timeout: number | undefined;
 
     try {
-      const response = await fetch("/orders/export", {
+      let response: Response;
+      let lastBatch = "";
+      for (;;) {
+        window.clearTimeout(timeout);
+        timeout = window.setTimeout(() => abort.abort(), 120_000);
+        response = await fetch("/orders/export", {
         cache: "no-store",
         credentials: "same-origin",
         headers: { Accept: `${XLSX_TYPE}, application/json` },
         signal: abort.signal,
-      });
+        });
+        if (response.status !== 409 || !response.headers.get("Content-Type")?.includes("application/json")) break;
+        const batch = await response.clone().json();
+        if (batch.processing !== true) break;
+        if (!batch.next || batch.next === lastBatch) throw new Error("Lista je izmijenjena tokom provjere. Osvježi narudžbe i pokušaj ponovo.");
+        lastBatch = batch.next;
+      }
 
       if (response.redirected && new URL(response.url).pathname === "/login") {
         window.location.assign("/login");

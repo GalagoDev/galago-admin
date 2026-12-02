@@ -6,6 +6,8 @@ import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { getOperationalExportWindow, isOrderInOperationalExportWindow } from "@/lib/order-workday";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
+import { runPostalBatch } from "@/lib/auto-postal-batch";
+import { pendingPostal } from "@/lib/postal-automation";
 import { isUsableOrderPhone, normalizeOrderPhone } from "@/lib/order-phone";
 
 export const runtime = "nodejs";
@@ -56,7 +58,7 @@ function exportError(request: Request, error: string, status: number) {
     : new Response(error, { status, headers: RESPONSE_HEADERS });
 }
 
-async function createExport(request: Request) {
+async function createExport(request: Request, scanned = false): Promise<Response> {
   const window = getOperationalExportWindow();
   const [rows, returnedRows] = await Promise.all([
     getOrdersSheetRows({ fresh: true }),
@@ -70,17 +72,28 @@ async function createExport(request: Request) {
     return exportError(request, `Nema aktivnih narudžbi za ciklus ${window.startLabel} 08:00 - ${window.endLabel} 08:00.`, 404);
   }
 
+  const invalidPhones = orders.filter(order => !isUsableOrderPhone(order.brojTelefona));
+  if (invalidPhones.length) {
+    const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
+    return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
+  }
+  if (orders.some(pendingPostal)) {
+    if (!scanned) {
+      try { await runPostalBatch(orders, rows); }
+      catch { return exportError(request, "Automatska provjera ZIP-a trenutno nije uspjela. Pokušaj ponovo.", 503); }
+      return createExport(request, true);
+    }
+    const redirect = "/orders?view=export&refresh=1#postal-review";
+    return request.headers.get("Accept")?.includes("application/json")
+      ? Response.json({ processing:true, next:sheetPostalReview(orders.find(pendingPostal)!).stamp }, { status:409, headers:RESPONSE_HEADERS })
+      : new Response(null, {status:303, headers:{...RESPONSE_HEADERS, Location:redirect}});
+  }
+
   const unresolvedRisks = unresolvedOrderRisks(assessOrderRisks(orders, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts()));
   if (unresolvedRisks.length > 0) {
     return request.headers.get("Accept")?.includes("application/json")
       ? Response.json({ redirect: REVIEW_PATH }, { status: 409, headers: RESPONSE_HEADERS })
       : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: REVIEW_PATH } });
-  }
-
-  const invalidPhones = orders.filter(order => !isUsableOrderPhone(order.brojTelefona));
-  if (invalidPhones.length) {
-    const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
-    return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
   }
 
   if (orders.some(order => sheetPostalReview(order).reason)) {

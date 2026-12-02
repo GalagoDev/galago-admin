@@ -11,6 +11,7 @@ import { getLatestSheetDateLabel } from "@/lib/sheet-dates";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { formatPostalLocation } from "@/lib/bih-postal";
 import { confirmPostalAction } from "@/app/actions/postal-review";
+import { AutoPostalProgress } from "@/components/auto-postal-progress";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -35,7 +36,11 @@ export default async function OrdersPage({
   const riskAssessments = assessOrderRisks(orders, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts(true), orderHistoryReader(rows));
   const pendingRows = new Set(unresolvedOrderRisks(riskAssessments).map((risk) => risk.sheetRowNumber));
   const pendingNames = orders.filter((order) => pendingRows.has(order.sheetRowNumber)).slice(0, 8).map((order) => order.primalac).join(", ");
-  const postalIssues = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) })).filter(x => x.check.reason);
+  const postalChecks = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) }));
+  const postalIssues = postalChecks.filter(x => x.check.reason && x.check.automated === "check");
+  const pendingPostal = postalChecks.filter(x => x.check.reason && x.check.automated !== "check");
+  const fixed = postalChecks.filter(x => x.check.automated === "fixed").length;
+  const kept = postalChecks.filter(x => x.check.automated === "kept").length;
   const notice = params.error === "postal" ? { tone: "error", text: "ZIP nije sačuvan. Provjeri broj u imeniku i pokušaj ponovo na osvježenom redu." }
     : params.postal === "saved" ? { tone: "success", text: "Provjereni ZIP je sačuvan." }
     : params.error
@@ -72,8 +77,13 @@ export default async function OrdersPage({
               {notice.text}
             </div>
           ) : null}
-          {postalIssues.length ? <section id="postal-review" className="mt-5 border-y border-amber-300/25 py-4">
-            <h2 className="font-semibold text-amber-200">Provjeri ZIP ({postalIssues.length})</h2>
+          {pendingPostal.length || postalIssues.length || fixed || kept ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
+            {pendingPostal.length ? <AutoPostalProgress batchKey={pendingPostal.map(x=>x.check.stamp).join(":")} count={pendingPostal.length} exportCycle={exportReview}/> : null}
+            {kept ? <p className="text-sm text-neutral-400">Zadržan važeći ZIP bez potvrde mjesta: {kept}</p> : null}
+            {fixed ? <details className="text-sm text-neutral-300"><summary className="cursor-pointer">Automatski ispravljeno: {fixed}</summary>
+              {postalChecks.filter(x=>x.check.automated === "fixed").map(({row})=><p key={row.sheetRowNumber}>{row.primalac}: {row.postalReview?.split(":")[3] || "bez ZIP-a"} → {formatPostalLocation(row.grad)}</p>)}
+            </details> : null}
+            {postalIssues.length ? <h2 className="mt-2 font-semibold text-amber-200">Nije moguće pouzdano odrediti ZIP ({postalIssues.length})</h2> : null}
             <ul className="divide-y divide-white/10">{postalIssues.map(({ row, check }) =>
               <li key={row.sheetRowNumber} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                 <div className="min-w-0 break-words"><strong>{row.primalac}</strong> · red {row.sheetRowNumber}

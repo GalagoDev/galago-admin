@@ -59,11 +59,13 @@ export function normalizeBosnianText(value: string) {
     .trim();
 }
 
-const officialEntries = OFFICIAL_BIH_POSTAL_DIRECTORY.map(([place, postalCode]) => ({
+const officialEntries: { place: string; normalized: string; postalCode: string }[] = OFFICIAL_BIH_POSTAL_DIRECTORY.map(([place, postalCode]) => ({
   place,
   normalized: normalizeBosnianText(place),
   postalCode,
 }));
+// HP Mostar lists this delivery office separately: https://www.post.ba/o-nama/popis-postanskih-ureda
+officialEntries.push({ place: "Livno", normalized: "livno", postalCode: "80101" });
 
 const primaryPlaceLabels = new Map<string, string>();
 const postalCodes: Record<string, string> = {};

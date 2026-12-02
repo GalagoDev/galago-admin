@@ -1,13 +1,14 @@
 import { google, sheets_v4 } from "googleapis";
 
 import { getGoogleServiceAccountCredentials } from "@/lib/google-auth";
-import { cacheOrdersSheetSnapshot, invalidateSheetCache } from "@/lib/google-sheets";
+import { cacheOrdersSheetSnapshot, invalidateSheetCache, isActiveOrderRow } from "@/lib/google-sheets";
 import { planOrderRiskDecisions, type OrderRiskDecision, type OrderRiskReference } from "@/lib/order-risk-decisions";
 import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getTargetWorkdayLabel } from "@/lib/order-workday";
 import { postalOwner, type PostalSource } from "@/lib/order-postal";
 import { canConfirmPostal, postalStamp, sheetPostalReview } from "@/lib/sheet-postal-review";
 import { isDirectoryZip } from "@/lib/bih-postal";
+import type { PostalUpdate } from "@/lib/postal-automation";
 
 const SHEET_NAME = "Orders";
 const HEADER = [
@@ -483,6 +484,29 @@ export async function confirmSheetPostal(stamp: string, zip: string) {
     { range: `'Orders'!R${row.sheetRowNumber}`, values: [[postalStamp(row, zip)]] },
   ] } });
   invalidateSheetCache(SHEET_NAME);
+}
+
+export async function persistPostalBatch(updates: PostalUpdate[]) {
+  if (!updates.length) return 0;
+  const { sheets, spreadsheetId } = getSheetsClient();
+  const result = await sheets.spreadsheets.values.get({ spreadsheetId, range: "'Orders'!A:R" });
+  const values = result.data.values || [];
+  if (values[0]?.[16] !== "Postal source" || values[0]?.[17] !== "Postal confirmation") throw new Error("Postal columns changed.");
+  const fresh = new Map(parseSheetOrderRows("Orders", values).map(row => [row.sheetRowNumber, row]));
+  const data: sheets_v4.Schema$ValueRange[] = [];
+  let count = 0;
+  for (const update of updates) {
+    const row = fresh.get(update.number);
+    if (!row || !isActiveOrderRow(row) || postalStamp(row) !== update.before || (row.postalReview || "") !== update.previousReview) continue;
+    if (row.grad !== update.zip) data.push({ range: "'Orders'!C" + update.number, values: [[update.zip]] });
+    data.push({ range: "'Orders'!Q" + update.number + ":R" + update.number, values: [[update.evidence, update.review]] });
+    count++;
+  }
+  if (data.length) {
+    await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data } });
+    invalidateSheetCache(SHEET_NAME);
+  }
+  return count;
 }
 
 export async function markLastExportedOrder(sheetRowNumber: number, marker: string, label: string) {
