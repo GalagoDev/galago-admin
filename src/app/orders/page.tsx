@@ -9,7 +9,6 @@ import { orderHistoryReader } from "@/lib/order-risk-history";
 import { getOperationalExportWindow, isOrderInOperationalExportWindow } from "@/lib/order-workday";
 import { getLatestSheetDateLabel } from "@/lib/sheet-dates";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
-import { formatPostalLocation } from "@/lib/bih-postal";
 import { AutoPostalProgress } from "@/components/auto-postal-progress";
 import { pendingPostal as needsPostalBatch } from "@/lib/postal-automation";
 
@@ -39,7 +38,6 @@ export default async function OrdersPage({
   const postalChecks = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) }));
   const postalIssues = postalChecks.filter(x => x.check.reason && x.check.automated === "check" && x.check.assessedVersion === "zip3");
   const pendingPostal = postalChecks.filter(x => needsPostalBatch(x.row));
-  const fixed = postalChecks.filter(x => x.check.automated === "fixed").length;
   const notice = params.error
     ? { tone: "error", text: params.error === "invalid-risk-decision" ? "Nevažeći odabir narudžbe." : "Odluka nije sačuvana. Osvježite listu i pokušajte ponovo." }
     : params.risk === "approve-all"
@@ -74,11 +72,8 @@ export default async function OrdersPage({
               {notice.text}
             </div>
           ) : null}
-          {pendingPostal.length || postalIssues.length || fixed ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
+          {pendingPostal.length || postalIssues.length ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
             {pendingPostal.length ? <AutoPostalProgress batchKey={pendingPostal.map(x=>x.check.stamp).join(":")} count={pendingPostal.length} exportCycle={exportReview}/> : null}
-            {fixed ? <details className="text-sm text-neutral-300"><summary className="cursor-pointer">Automatski ispravljeno: {fixed}</summary>
-              {postalChecks.filter(x=>x.check.automated === "fixed").map(({row})=><p key={row.sheetRowNumber}>{row.primalac}: {row.postalReview?.split(":")[3] || "bez ZIP-a"} → {formatPostalLocation(row.grad)}</p>)}
-            </details> : null}
             {postalIssues.length ? <details className="text-sm text-amber-200"><summary className="cursor-pointer">Adresa nije razriješena za izvoz: {postalIssues.length}</summary>
               {postalIssues.map(({row,check}) => <p key={row.sheetRowNumber}>{row.primalac}: {check.reason}</p>)}
             </details> : null}
