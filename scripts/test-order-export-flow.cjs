@@ -23,6 +23,8 @@ const session = require("../src/lib/session.ts");
 const originalAppPassword = process.env.APP_PASSWORD;
 process.env.APP_PASSWORD = "local-export-flow-test-password";
 const { createOrderFingerprint } = require("../src/lib/order-fingerprint.ts");
+const { postalOwner } = require("../src/lib/order-postal.ts");
+const { postalStamp, sheetPostalReview } = require("../src/lib/sheet-postal-review.ts");
 const { planOrderRiskDecisions } = require("../src/lib/order-risk-decisions.ts");
 const window = workday.getOperationalExportWindow(new Date("2026-10-16T05:08:00Z"));
 let authenticated = true;
@@ -39,7 +41,8 @@ function order(row, name, phone, dateLabel, receivedAt) {
     sourceId: `test:${row}`, appStatus: "", riskReview: "", deliveredChecked: false,
     dateLabel, receivedAt,
   };
-  return { ...value, fingerprint: createOrderFingerprint(value) };
+  return { ...value, fingerprint: createOrderFingerprint(value), postalEvidence: JSON.stringify({city:"Sarajevo", zip:"71000",
+    owner:postalOwner(name, phone, value.adresa, value.sourceId)}) };
 }
 const rows = [
   order(3, "Future Buyer", "061999999", "19/10/2026", "2026-10-16T08:00:00Z"),
@@ -132,10 +135,22 @@ async function expectRedirect(run, location) {
   assert.equal(exportMarkers.length, 1);
   assert.equal(exportMarkers[0][0], 11, "preserve sheet order and mark the last selected row");
 
-  rows[1].grad = "Sarajevo";
-  const invalidZip = await get(true);
-  assert.equal(invalidZip.status, 422);
-  assert.match((await invalidZip.json()).error, /Nedostaje ZIP/);
+  for (const bad of ["Sarajevo", "99999", "75000"]) {
+    rows[1].grad = bad;
+    const invalidZip = await get(true);
+    assert.equal(invalidZip.status, 409);
+    assert.match((await invalidZip.json()).redirect, /#postal-review$/);
+  }
+  rows[1].postalReview = postalStamp(rows[1]);
+  assert.ok(sheetPostalReview(rows[1]).reason, "a signed ZIP must still match the original municipality");
+  const legacy = { ...rows[1], postalEvidence: "", postalReview: "" };
+  assert.ok(sheetPostalReview(legacy).reason);
+  legacy.postalReview = postalStamp(legacy);
+  assert.equal(sheetPostalReview(legacy).reason, "");
+  assert.ok(sheetPostalReview({ ...legacy, adresa: "Other street" }).reason, "editing the address invalidates confirmation");
+  assert.ok(sheetPostalReview({ ...rows[1], grad:"71000", primalac:"Another recipient" }).reason);
+  rows[1].grad = "99999";
+  assert.equal((await get()).status, 303, "manual check does not allow unknown codes");
   assert.equal(exportMarkers.length, 1);
   rows[1].grad = "71000";
   for (const invalid of ["", "+387 62 123 45", "067 123 456"]) {
@@ -146,6 +161,7 @@ async function expectRedirect(run, location) {
     assert.equal(exportMarkers.length, 1, "an invalid phone must not mark any order exported");
   }
   rows[1].brojTelefona = "067 123 4560";
+  rows[1].postalReview = postalStamp(rows[1]);
   const longPhoneFile = await get(true);
   assert.equal(longPhoneFile.status, 200);
   const phoneCell = XLSX.read(Buffer.from(await longPhoneFile.arrayBuffer())).Sheets.Sheet1.D2;

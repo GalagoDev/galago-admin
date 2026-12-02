@@ -93,6 +93,25 @@ for (const [place, postalCode] of Object.entries(PREFERRED_POSTAL_CODES)) {
 
 const searchablePlaces = Object.keys(BIH_POSTAL_CODES).sort((left, right) => right.length - left.length);
 
+const deliveryCodes = new Map<string, Set<string>>();
+for (const { normalized, postalCode } of officialEntries) {
+  if (!deliveryCodes.has(normalized)) deliveryCodes.set(normalized, new Set());
+  deliveryCodes.get(normalized)!.add(postalCode);
+}
+for (const [place, code] of Object.entries(PREFERRED_POSTAL_CODES)) {
+  const key = normalizeBosnianText(place);
+  if (!deliveryCodes.has(key)) deliveryCodes.set(key, new Set());
+  deliveryCodes.get(key)!.add(code);
+}
+
+export function codesForDeliveryPlace(place: string) {
+  return [...(deliveryCodes.get(normalizeBosnianText(place)) || [])];
+}
+
+export function isDirectoryZip(zip: string) {
+  return /^\d{5}$/.test(zip) && placeByPostalCode.has(zip);
+}
+
 export function lookupPostalCode(value: string) {
   return BIH_POSTAL_CODES[normalizeBosnianText(value)] || null;
 }

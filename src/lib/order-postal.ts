@@ -1,0 +1,62 @@
+import { codesForDeliveryPlace, isDirectoryZip, normalizeBosnianText } from "./bih-postal.ts";
+
+export type PostalSource = { city: string; zip: string; uncertain?: boolean };
+export type SavedPostalSource = PostalSource & { owner: string };
+export const postalOwner = (name: string, phone: string, address: string, sourceId: string) =>
+  JSON.stringify([normalizeBosnianText(name), phone.replace(/\D/g, ""), normalizeBosnianText(address), sourceId]);
+
+export function readPostalSource(value: string, name: string, phone: string, address: string, sourceId: string): PostalSource | null {
+  try {
+    const src: SavedPostalSource = JSON.parse(value);
+    return src?.owner === postalOwner(name, phone, address, sourceId) && typeof src.city === "string" && typeof src.zip === "string" ? src : null;
+  } catch { return null; }
+}
+
+// Only accept a place written in an address field/segment, not a word inside a street or article.
+export function textPostalSource(text: string, transcribedCity: string, transcribedZip: string): PostalSource {
+  const cities = new Map<string, string>();
+  const zips = new Set<string>();
+  const addressParts: string[] = [];
+  for (const segment of text.split(/[\n,;]/u)) {
+    const part = segment.trim().replace(/^(?:grad(?: i po[šs]tanski broj)?|mjesto|adresa dostave)\s*:\s*/iu, "");
+    if (!part || /^(?:sds|tel(?:efon)?|artikal|paketa|cijena)\b/iu.test(part)) continue;
+    addressParts.push(part);
+    const codes = part.match(/\b\d{5}\b/g) || [];
+    const place = part.replace(/\b\d{5}\b/g, "").replace(/[()]/g, " ").trim();
+    const key = normalizeBosnianText(place);
+    if ((key && (codesForDeliveryPlace(place).length || key === normalizeBosnianText(transcribedCity)))) {
+      cities.set(key, place);
+      for (const zip of codes) zips.add(zip);
+    } else if (/^(?:(?:ZIP|po[šs]tanski broj)\s*:?\s*)?\d{5}$/iu.test(part)) {
+      zips.add(part.slice(-5));
+    }
+  }
+  // In free-form prose a locality may be part of a street name. Surface it for review only.
+  const modelCity = normalizeBosnianText(transcribedCity);
+  const inline = modelCity && addressParts.find(s => (" " + normalizeBosnianText(s) + " ").includes(" " + modelCity + " "));
+  const needsContext = Boolean(inline && !cities.has(modelCity));
+  if (needsContext) cities.set(modelCity, transcribedCity);
+  if (inline && /^\d{5}$/.test(transcribedZip) && inline.match(/\b\d{5}\b/g)?.includes(transcribedZip)) zips.add(transcribedZip);
+  return { city: [...cities.values()].join(" / "), zip: [...zips].join(" / "), uncertain: needsContext || cities.size > 1 || zips.size > 1 };
+}
+
+export function intakeZip(source: PostalSource) {
+  if (source.uncertain) return "";
+  if (source.zip) return /^\d{5}$/.test(source.zip) ? source.zip : "";
+  const codes = codesForDeliveryPlace(source.city);
+  return codes.length === 1 ? codes[0] : "";
+}
+
+export function inspectPostal(zip: string, source: PostalSource | null) {
+  const candidates = source ? codesForDeliveryPlace(source.city) : [];
+  let reason = "";
+  if (source?.uncertain) reason = "Izvorni podaci o mjestu ili ZIP-u nisu jednoznačni.";
+  else if (!isDirectoryZip(zip)) reason = "ZIP nedostaje ili nije u imeniku.";
+  else if (!source?.city) reason = "Nema izvornog mjesta za poređenje.";
+  else if (!candidates.length) reason = "Izvorno mjesto nije prepoznato u imeniku.";
+  else if (!candidates.includes(zip)) reason = "Upisani ZIP ne pripada izvornom mjestu.";
+  else if (source.zip && source.zip !== zip) reason = "Upisani ZIP se razlikuje od izvornog.";
+  else if (!source.zip && candidates.length > 1) reason = "Mjesto ima više poštanskih brojeva, a kupac nije naveo ZIP.";
+  const suggested = source?.uncertain ? "" : source?.zip && candidates.includes(source.zip) ? source.zip : candidates.length === 1 ? candidates[0] : "";
+  return { reason, candidates, suggested };
+}

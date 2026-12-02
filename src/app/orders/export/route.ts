@@ -5,7 +5,7 @@ import { getOrdersSheetRows, getReturnedSheetRows, isActiveOrderRow, type SheetO
 import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { getOperationalExportWindow, isOrderInOperationalExportWindow } from "@/lib/order-workday";
-import { normalizeTelegramPostalCode } from "@/lib/telegram-orders";
+import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { isUsableOrderPhone, normalizeOrderPhone } from "@/lib/order-phone";
 
 export const runtime = "nodejs";
@@ -36,7 +36,7 @@ function toExportRow(order: SheetOrderRow) {
   return [
     order.primalac,
     order.adresa,
-    toNumberOrOriginal(normalizeTelegramPostalCode(order.grad)),
+    toNumberOrOriginal(order.grad),
     normalizeOrderPhone(order.brojTelefona),
     toNumberOrOriginal(order.otkupnina),
     toNumberOrOriginal(order.brojPaketa),
@@ -77,16 +77,17 @@ async function createExport(request: Request) {
       : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: REVIEW_PATH } });
   }
 
-  const missingPostalCodes = orders.filter((order) => !normalizeTelegramPostalCode(order.grad));
-  if (missingPostalCodes.length > 0) {
-    const names = missingPostalCodes.slice(0, 8).map((order) => order.primalac).join(", ");
-    return exportError(request, `Nedostaje ZIP za: ${names}. Ispravi Grad u Orders sheetu pa ponovi export.`, 422);
-  }
-
   const invalidPhones = orders.filter(order => !isUsableOrderPhone(order.brojTelefona));
   if (invalidPhones.length) {
     const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
     return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
+  }
+
+  if (orders.some(order => sheetPostalReview(order).reason)) {
+    const redirect = "/orders?view=export&exportError=postal&refresh=1#postal-review";
+    return request.headers.get("Accept")?.includes("application/json")
+      ? Response.json({ redirect }, { status: 409, headers: RESPONSE_HEADERS })
+      : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: redirect } });
   }
 
   const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...orders.map(toExportRow)]);

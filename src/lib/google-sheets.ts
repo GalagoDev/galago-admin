@@ -6,6 +6,8 @@ import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getOperationalExportWindow, getTargetWorkdayLabel } from "@/lib/order-workday";
 
 export type SheetOrderRow = {
+  postalEvidence?: string;
+  postalReview?: string;
   rowNumber: number;
   sheetRowNumber: number;
   fingerprint: string;
@@ -310,7 +312,7 @@ export async function getSheetRowsByName(
     const { sheets, spreadsheetId } = getSheetsClient();
     const response = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `'${sheetName}'!A:${sheetName === SHEET_NAME ? "P" : "O"}`,
+      range: `'${sheetName}'!A:${sheetName === SHEET_NAME ? "R" : "O"}`,
     });
 
     const rows = response.data.values ?? [];
@@ -328,8 +330,8 @@ export async function getSheetRowsByName(
           requestBody: {
             valueInputOption: "RAW",
             data: copied.map((order) => ({
-              range: `'${SHEET_NAME}'!K${order.sheetRowNumber}:P${order.sheetRowNumber}`,
-              values: [["", "", receivedAt, "", "", false]],
+              range: `'${SHEET_NAME}'!K${order.sheetRowNumber}:R${order.sheetRowNumber}`,
+              values: [["", "", receivedAt, "", "", false, "", ""]],
             })),
           },
         });
@@ -339,6 +341,8 @@ export async function getSheetRowsByName(
           order.receivedAt = receivedAt;
           order.riskReview = "";
           order.deliveredChecked = false;
+          order.postalEvidence = "";
+          order.postalReview = "";
         }
       }
     }

@@ -1,0 +1,22 @@
+import { createHash } from "node:crypto";
+import { isDirectoryZip } from "./bih-postal.ts";
+import { createOrderFingerprint } from "./order-fingerprint.ts";
+import { inspectPostal, readPostalSource } from "./order-postal.ts";
+import type { SheetOrderRow } from "./google-sheets.ts";
+
+export function postalStamp(row: SheetOrderRow, zip = row.grad) {
+  return createHash("sha256").update(JSON.stringify([createOrderFingerprint({ ...row, grad: zip }), row.sourceId, row.dateLabel,
+    row.receivedAt, row.postalEvidence || ""])).digest("hex");
+}
+
+export function sheetPostalReview(row: SheetOrderRow) {
+  const source = readPostalSource(row.postalEvidence || "", row.primalac, row.brojTelefona, row.adresa, row.sourceId);
+  const result = inspectPostal(row.grad, source);
+  const stamp = postalStamp(row);
+  if (row.postalReview === stamp && canConfirmPostal(row.grad, source, result.candidates)) result.reason = "";
+  return { ...result, source, stamp };
+}
+
+export function canConfirmPostal(zip: string, source: ReturnType<typeof readPostalSource>, candidates: string[]) {
+  return isDirectoryZip(zip) && (!source || source.uncertain || !candidates.length || candidates.includes(zip));
+}

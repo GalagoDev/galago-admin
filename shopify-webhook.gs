@@ -220,6 +220,10 @@ function appendOrderToOrdersSheet_(order, shopifyOrderId) {
 
   const insertRow = findAppendRowInBlock_(sheet, dateRow);
 
+  const postalText = s => String(s || '').toLowerCase().replace(/đ/g, 'dj').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const postalOwner = JSON.stringify([postalText(order.primalac), String(order.brojTelefona || '').replace(/\D/g, ''), postalText(order.adresa), String(shopifyOrderId)]);
+  sheet.getRange(insertRow, 17, 1, 2).setValues([[JSON.stringify({ city: order.shippingCity, zip: order.shippingZip, owner: postalOwner }), '']]);
+
   sheet.getRange(insertRow, 2).setNumberFormat('@');
   sheet.getRange(insertRow, 1, 1, TOTAL_COLUMNS).setValues([[ 
     order.primalac,
@@ -346,13 +350,13 @@ function mapShopifyOrder_(order) {
   const phoneOriginal = phone ? String(phone[1]).trim() : '';
   const brojTelefona = normalizePhone_(phoneOriginal);
 
-  const cityRaw = shipping.city || billing.city || '';
-  const zipRaw = shipping.zip || billing.zip || '';
+  const cityRaw = String(shipping.city || '').trim();
+  const zipRaw = String(shipping.zip || '').trim();
   const grad = normalizeGrad_(cityRaw, zipRaw);
 
   const adresa = [
-    shipping.address1 || billing.address1 || '',
-    shipping.address2 || billing.address2 || '',
+    shipping.address1 || '',
+    shipping.address2 || '',
   ]
     .filter(Boolean)
     .join(', ')
@@ -379,6 +383,8 @@ function mapShopifyOrder_(order) {
     brojTelefona,
     phoneOriginal,
     phoneSource: phone ? phone[0] : 'missing',
+    shippingCity: cityRaw,
+    shippingZip: zipRaw,
     grad,
     adresa,
     artikal: combinedProducts,

@@ -5,6 +5,9 @@ import { cacheOrdersSheetSnapshot, invalidateSheetCache } from "@/lib/google-she
 import { planOrderRiskDecisions, type OrderRiskDecision, type OrderRiskReference } from "@/lib/order-risk-decisions";
 import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getTargetWorkdayLabel } from "@/lib/order-workday";
+import { postalOwner, type PostalSource } from "@/lib/order-postal";
+import { canConfirmPostal, postalStamp, sheetPostalReview } from "@/lib/sheet-postal-review";
+import { isDirectoryZip } from "@/lib/bih-postal";
 
 const SHEET_NAME = "Orders";
 const HEADER = [
@@ -26,6 +29,7 @@ const INTERNAL_HEADERS = ["Received at", "Export marker", "Risk review"];
 let trackingColumnsReady = false;
 
 type OrderSheetInput = {
+  postalSource?: PostalSource;
   primalac: string;
   brojTelefona: string;
   grad: string;
@@ -128,7 +132,7 @@ async function ensureOrderTrackingColumns(
 
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `'${SHEET_NAME}'!M1:O1`,
+    range: `'${SHEET_NAME}'!M1:R1`,
   });
   const current = response.data.values?.[0] ?? [];
 
@@ -136,8 +140,11 @@ async function ensureOrderTrackingColumns(
     const value = String(current[index] ?? "").trim();
     if (value && value !== header) throw new Error(`${SHEET_NAME} column ${["M", "N", "O"][index]} is already in use.`);
   });
+  const postalHeaders = ["Postal source", "Postal confirmation"];
+  if (postalHeaders.some((h, i) => current[4 + i] && current[4 + i] !== h)) throw new Error("Orders postal columns already in use.");
 
   await Promise.all([
+    sheets.spreadsheets.values.update({ spreadsheetId, range: "'Orders'!Q1:R1", valueInputOption: "RAW", requestBody: { values: [postalHeaders] } }),
     sheets.spreadsheets.values.update({
       spreadsheetId,
       range: `'${SHEET_NAME}'!M1:O1`,
@@ -148,6 +155,9 @@ async function ensureOrderTrackingColumns(
       spreadsheetId,
       requestBody: {
         requests: [{
+          updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 16, endIndex: 18 },
+            properties: { hiddenByUser: true }, fields: "hiddenByUser" },
+        }, {
           updateDimensionProperties: {
             range: { sheetId, dimension: "COLUMNS", startIndex: 10, endIndex: RISK_REVIEW_COLUMN },
             properties: { hiddenByUser: true },
@@ -372,11 +382,14 @@ export async function appendOrderToOrdersSheet(input: OrderSheetInput, options: 
     sourceId,
     "",
     new Date().toISOString(),
+    null, null, null,
+    input.postalSource ? JSON.stringify({ ...input.postalSource, owner: postalOwner(input.primalac, input.brojTelefona, input.adresa, sourceId) }) : "",
+    "",
   ]];
 
   await sheets.spreadsheets.values.update({
     spreadsheetId,
-    range: `'${SHEET_NAME}'!A${targetRowIndex + 1}:M${targetRowIndex + 1}`,
+    range: `'${SHEET_NAME}'!A${targetRowIndex + 1}:R${targetRowIndex + 1}`,
     valueInputOption: "RAW",
     requestBody: { values },
   });
@@ -412,7 +425,7 @@ export async function deleteOrderFromOrdersSheet(sheetOrderId: string) {
 
   await sheets.spreadsheets.values.clear({
     spreadsheetId,
-    range: `'${SHEET_NAME}'!A${rowIndex + 1}:P${rowIndex + 1}`,
+    range: `'${SHEET_NAME}'!A${rowIndex + 1}:R${rowIndex + 1}`,
   });
   invalidateSheetCache(SHEET_NAME);
   return true;
@@ -422,7 +435,7 @@ export async function setOrderRiskDecisions(references: OrderRiskReference[], de
   const { sheets, spreadsheetId } = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `'${SHEET_NAME}'!A:P`,
+    range: `'${SHEET_NAME}'!A:R`,
   });
   const rows = response.data.values ?? [];
   const orders = parseSheetOrderRows(SHEET_NAME, rows);
@@ -453,6 +466,23 @@ export async function setOrderRiskDecisions(references: OrderRiskReference[], de
 
 export async function setOrderRiskDecision(reference: OrderRiskReference, decision: OrderRiskDecision) {
   return setOrderRiskDecisions([reference], decision);
+}
+
+export async function confirmSheetPostal(stamp: string, zip: string) {
+  if (!isDirectoryZip(zip) || !/^[a-f0-9]{64}$/.test(stamp)) throw new Error("Invalid ZIP review.");
+  const { sheets, spreadsheetId } = getSheetsClient();
+  const result = await sheets.spreadsheets.values.get({ spreadsheetId, range: "'Orders'!A:R" });
+  const rows = parseSheetOrderRows(SHEET_NAME, result.data.values || []);
+  const matches = rows.filter(row => postalStamp(row) === stamp);
+  if (matches.length !== 1 || matches[0].appStatus || matches[0].deliveredChecked) throw new Error("Order changed.");
+  const row = matches[0];
+  const { source, candidates } = sheetPostalReview(row);
+  if (!canConfirmPostal(zip, source, candidates)) throw new Error("ZIP does not match delivery locality.");
+  await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data: [
+    { range: `'Orders'!C${row.sheetRowNumber}`, values: [[zip]] },
+    { range: `'Orders'!R${row.sheetRowNumber}`, values: [[postalStamp(row, zip)]] },
+  ] } });
+  invalidateSheetCache(SHEET_NAME);
 }
 
 export async function markLastExportedOrder(sheetRowNumber: number, marker: string, label: string) {

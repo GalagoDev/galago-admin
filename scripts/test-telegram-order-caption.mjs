@@ -6,8 +6,8 @@ import {
   normalizeTelegramPostalCode,
   parseTelegramArticleAndAmount,
   parseTelegramPackageCount,
-  resolveTelegramPostalCode,
 } from "../src/lib/telegram-orders.ts";
+import { inspectPostal, intakeZip, textPostalSource } from "../src/lib/order-postal.ts";
 import { formatPostalLocation, lookupPlaceByPostalCode } from "../src/lib/bih-postal.ts";
 import { parseOrderAmount } from "../src/lib/order-amount.ts";
 
@@ -79,16 +79,15 @@ for (const [input, expected] of postalCases) {
   assert.equal(normalizeTelegramPostalCode(input), expected, input);
 }
 
-assert.equal(
-  resolveTelegramPostalCode("", "Gornji Vojići bb Ključ", "Jasmina Ikeljic Gornji Vojići bb Ključ (79280) broj 061-823-185"),
-  "79280",
-  "falls back to the original Telegram message when OpenAI leaves Grad empty",
-);
-assert.equal(
-  resolveTelegramPostalCode("Kršići", "Podgajevi", "Jahic asmira podgajevi krsici 062767215 Tanzi 89 sds"),
-  "75272",
-  "resolves Podgajevi from the original message even when the model returns only Kršići",
-);
+const clear = textPostalSource("Tuzla 75000\nSDS 71000", "Sarajevo", "71000");
+assert.equal(intakeZip(clear), "75000");
+assert.equal(inspectPostal("75000", clear).reason, "");
+assert.ok(inspectPostal("71000", clear).reason);
+assert.equal(intakeZip(textPostalSource("Tuzla\nSDS 75000", "Tuzla", "75000")), "");
+assert.ok(inspectPostal("75000", {city:"Tuzla",zip:""}).reason);
+assert.ok(textPostalSource("Tuzla 75000\nZIP: 71000", "Tuzla", "71000").uncertain);
+assert.ok(textPostalSource("Ulica Sarajevo bb", "Sarajevo", "").uncertain);
+assert.equal(intakeZip(textPostalSource("Grad: Kozarska Dubica", "", "")), "79240");
 
 assert.ok(Object.keys(bosniaPostalCodes).length >= 400);
 

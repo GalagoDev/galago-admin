@@ -3,14 +3,14 @@ import { zodResponseFormat } from "openai/helpers/zod";
 import { z } from "zod";
 
 import {
-  bosniaPostalCodes,
   getTelegramArticleOverrideText,
   parseTelegramArticleAndAmount,
   parseTelegramPackageCount,
-  resolveTelegramPostalCode,
   type TelegramOrderDraft,
 } from "@/lib/telegram-orders";
 import { phoneCandidatesFromText, resolveOrderPhone, verifyImagePhone } from "@/lib/order-phone";
+import { intakeZip, textPostalSource, type PostalSource } from "@/lib/order-postal";
+import { normalizeBosnianText } from "@/lib/bih-postal";
 
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const API_TIMEOUT_MS = 45_000;
@@ -19,7 +19,8 @@ const telegramOrderSchema = z
   .object({
     primalac: z.string().describe("Customer full name. Empty string if not visible."),
     brojTelefona: z.string().describe("Copy the complete phone exactly as written, including all final digits. Do not normalize, shorten, correct or guess. Empty if unreadable."),
-    grad: z.string().describe("Bosnia ZIP/postal code only when known; otherwise the visible city/place."),
+    grad: z.string().describe("Verbatim delivery town/locality, not a postal code. Empty if not explicitly given."),
+    printedZip: z.string().describe("Verbatim customer postal code only if printed as part of the delivery address, otherwise empty. Never infer."),
     adresa: z.string().describe("Shipping street/address, without city/ZIP when separable."),
     artikal: z.string().describe("Product name from the last user-provided item text, without its trailing price."),
     brojPaketa: z.string().describe("Number of packages when explicitly stated; otherwise 1."),
@@ -49,12 +50,13 @@ function normalizeDraft(
   artikalOverride: string,
   sourceText: string,
   image: boolean,
+  postalSource: PostalSource,
 ): TelegramOrderDraft {
   const override = parseTelegramArticleAndAmount(artikalOverride);
   const extracted = parseTelegramArticleAndAmount(order.artikal);
   const modelAmount = cleanup(order.ukupanIznos).match(/\d+(?:[.,]\d{1,2})?/)?.[0]?.replace(",", ".") || "";
   const amount = override.amount || modelAmount || extracted.amount;
-  const grad = resolveTelegramPostalCode(order.grad, order.adresa, sourceText);
+  const grad = intakeZip(postalSource);
   const modelPackageCount = cleanup(order.brojPaketa).match(/^\d{1,2}$/)?.[0] || "";
   const parsedModelPackageCount = Number(modelPackageCount);
   const brojPaketa = parseTelegramPackageCount(sourceText)
@@ -65,6 +67,7 @@ function normalizeDraft(
     primalac: cleanup(order.primalac),
     brojTelefona: resolveOrderPhone(sourceText, order.brojTelefona, image),
     grad,
+    postalSource,
     adresa: cleanup(order.adresa),
     artikal: override.artikal || extracted.artikal,
     brojPaketa,
@@ -79,9 +82,6 @@ function assertUsableOrder(order: TelegramOrderDraft) {
   if (!order.primalac && !order.brojTelefona && !order.adresa) {
     throw new Error("OpenAI nije pronašao dovoljno podataka za narudžbu.");
   }
-  if (!/^\d{5}$/.test(order.grad)) {
-    throw new Error("Nisam mogao odrediti ZIP. Dodaj poštanski broj uz grad i pošalji ponovo.");
-  }
 }
 
 function openAIErrorMessage(error: unknown) {
@@ -92,31 +92,6 @@ function openAIErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "OpenAI obrada nije uspjela.";
 }
 
-function postalHints() {
-  const commonPlaces = [
-    "sarajevo",
-    "banja luka",
-    "tuzla",
-    "zenica",
-    "mostar",
-    "bijeljina",
-    "brcko",
-    "bihac",
-    "cazin",
-    "travnik",
-    "doboj",
-    "prijedor",
-    "zivinice",
-    "gorazde",
-    "sanski most",
-    "kljuc",
-    "kozarska dubica",
-  ];
-
-  return commonPlaces
-    .map((city) => `${city}=${bosniaPostalCodes[city]}`)
-    .join(", ");
-}
 
 function getArtikalOverride(input: { text?: string; caption?: string }) {
   return getTelegramArticleOverrideText(input.caption || input.text || "");
@@ -131,8 +106,7 @@ Rules:
 - Intake language is Bosnian/Croatian/Serbian; preserve names and addresses in Latin script.
 - Primalac is the customer full name, not page/admin labels unless it is also the customer name.
 - Copy Broj telefona EXACTLY as written, digit by digit, including the last digit. Do not normalize country prefixes, shorten to a standard length, correct, or guess missing digits. Bosnia numbers may have 9 OR 10 digits including the initial zero. The app handles normalization. If unclear or missing, return an empty string.
-- Grad should be a five-digit ZIP/postal code when known. Common mappings: ${postalHints()}.
-- If a city/place is visible but you do not know its ZIP reliably, return the visible city/place in Grad. The app resolves it through its Bosnia postal directory.
+- Copy the exact delivery locality in Grad and any explicitly written delivery ZIP in printedZip. Never supply a code from memory. Keep locality qualifiers, including Istocno, Donja and Gornja.
 - Adresa is the street/place/address only, without ZIP/city when separable.
 - Artikal must be the product portion of the final user-provided item text. If an image caption or text below the image is provided separately, treat it as authoritative.
 - "SDS" is an amount marker and must never be included in Artikal. Example: "Komoda serena\nSDS 139" means Artikal="Komoda serena" and ukupanIznos="139".
@@ -198,23 +172,30 @@ async function extractWithOpenAI(input: {
     if (!raw) throw new Error("OpenAI nije vratio narudžbu.");
 
     const parsed = telegramOrderSchema.parse(JSON.parse(raw));
-    const order = normalizeDraft(parsed, artikalOverride, sourceText, Boolean(input.imageBytes));
-    assertUsableOrder(order);
-    if (input.imageBytes && input.mimeType && !phoneCandidatesFromText(sourceText).length) {
+    let postal = textPostalSource(sourceText, parsed.grad, parsed.printedZip);
+    if (input.imageBytes && input.mimeType) {
       // Read independently, without showing the first reading, so a plausible wrong digit is not silently accepted.
       const verification = await client.chat.completions.create({
         model,
         reasoning_effort: "none",
         max_completion_tokens: 150,
         messages: [{ role: "user", content: [
-          { type: "text", text: "Read ONLY the customer's delivery phone number in this image. Transcribe every digit exactly as printed, including the last digit. Do not normalize or correct it. It can have 9 or 10 digits with a leading zero. Return an empty string if any digit is unclear or there are multiple possible customer phone numbers." },
+          { type: "text", text: "Independently copy the delivery phone (all digits), locality including any qualifiers, and postal code exactly as printed in the delivery address. Never look up or infer any field; use an empty string if missing or unclear." },
           { type: "image_url", image_url: { url: imageDataUrl(input.imageBytes, input.mimeType), detail: "high" } },
         ] }],
-        response_format: zodResponseFormat(z.object({ phone: z.string() }).strict(), "phone_check"),
+        response_format: zodResponseFormat(z.object({ phone: z.string(), city: z.string(), zip: z.string() }).strict(), "delivery_check"),
       }, { timeout: API_TIMEOUT_MS });
-      const checked = z.object({ phone: z.string() }).parse(JSON.parse(verification.choices[0]?.message?.content || "{}"));
-      verifyImagePhone(parsed.brojTelefona, checked.phone);
+      const checked = z.object({ phone: z.string(), city: z.string(), zip: z.string() }).parse(JSON.parse(verification.choices[0]?.message?.content || "{}"));
+      if (!phoneCandidatesFromText(sourceText).length) verifyImagePhone(parsed.brojTelefona, checked.phone);
+      const cities = [...new Set([postal.city, parsed.grad, checked.city].map(normalizeBosnianText).filter(Boolean))];
+      const zips = [...new Set([postal.zip, parsed.printedZip, checked.zip].map(s => s.trim()).filter(Boolean))];
+      postal = { city: postal.city || parsed.grad || checked.city, zip: zips.join(" / "),
+        uncertain: postal.uncertain || cities.length > 1 || zips.length > 1
+          || (!postal.city && normalizeBosnianText(parsed.grad) !== normalizeBosnianText(checked.city))
+          || (!postal.zip && parsed.printedZip.trim() !== checked.zip.trim()) };
     }
+    const order = normalizeDraft(parsed, artikalOverride, sourceText, Boolean(input.imageBytes), postal);
+    assertUsableOrder(order);
     return order;
   } catch (error) {
     throw new Error(openAIErrorMessage(error));

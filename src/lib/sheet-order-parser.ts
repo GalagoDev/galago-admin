@@ -33,6 +33,8 @@ export function parseSheetOrderRows(sheetName: string, rows: unknown[][]): Sheet
       appStatus: cells[11] ?? "",
       receivedAt: cells[12] ?? "",
       riskReview: cells[14] ?? "",
+      postalEvidence: sheetName === "Orders" ? cells[16] || "" : "",
+      postalReview: sheetName === "Orders" ? cells[17] || "" : "",
       deliveredChecked: sheetName === "Orders" && cells[15]?.toUpperCase() === "TRUE",
     };
     result.push({ ...order, fingerprint: createOrderFingerprint(order) });
