@@ -259,6 +259,37 @@ stock source is enabled.
 
 The production cron schedule uses Europe/Sarajevo time:
 
+### Stock every six hours on managed Hostinger hosting
+
+Use `scripts/run-ananas-stock.cjs` from a real hosting cron job. The managed
+Next.js process can sleep after five idle minutes, so an in-process timer alone
+does not guarantee inventory updates. The stock worker runs independently of
+HTTP traffic, uses six-hour Sarajevo slots, and sends only product IDs and stock
+levels. Regular prices and discounts keep their existing nightly windows.
+
+Install the worker outside the release directory so deployments preserve it:
+
+```sh
+install -d -m 700 /home/u400045597/domains/galago.galago.ba/storage/scripts
+install -m 600 scripts/run-ananas-stock.cjs /home/u400045597/domains/galago.galago.ba/storage/scripts/run-ananas-stock.cjs
+```
+
+In Hostinger Cron Jobs use a custom command, minute `15`, every hour/day/month.
+The worker checks the current six-hour slot and exits without API writes when
+that slot already succeeded. Hourly wakeups also retry a failed slot. No API
+credentials belong in the cron command; the worker reads the existing private
+hosting environment file.
+
+```sh
+/opt/alt/alt-nodejs22/root/usr/bin/node /home/u400045597/domains/galago.galago.ba/storage/scripts/run-ananas-stock.cjs --root /home/u400045597/domains/galago.galago.ba/hbuilds
+```
+
+Normal successful stock updates therefore run at approximately 00:15, 06:15,
+12:15, and 18:15 Sarajevo. Run the same command manually to verify activation.
+The worker reports per-source failures, has a process deadline and persistent
+lease, and never marks an unsuccessful update as a completed slot. Ananas
+products awaiting listing are reported separately instead of being imported.
+
 On Hostinger Web Apps, set `ANANAS_INTERNAL_SCHEDULER_ENABLED=true`; the app runs
 the same schedule internally and records one successful run per action/day in
 SQLite. On VPS plans with system cron, use the equivalent commands below instead.

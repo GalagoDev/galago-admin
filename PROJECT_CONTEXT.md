@@ -4,6 +4,16 @@ This file exists to quickly onboard a coding model (Codex, Claude Code, etc.) to
 
 ## What this app is
 
+### Ananas stock-only worker, 2026-12-02
+
+- User requested stock synchronization every six hours. `scripts/run-ananas-stock.cjs` runs independently of the sleeping managed Next.js process, using six-hour Europe/Sarajevo slots, a persistent SQLite lease/audit table (`ananas_stock_cron_runs`), a five-minute deadline, and failure retry. It sends only `{ id, stockLevel }`; price, discount, import and publication writes are excluded. Existing nightly price/discount schedules are unchanged.
+- The worker refreshes exact merchant identities by EAN, rejects ambiguous IDs/SKU conflicts and reports unlisted/missing-EAN products. Galago and Bedly failures are isolated. Bedly confirmed orders are accounted for before reading Admin Lager; Cloud remains a two-pillow set.
+- Installed outside deployment releases at `/home/u400045597/domains/galago.galago.ba/storage/scripts/run-ananas-stock.cjs`. It reads the existing private hosting env and current `last-source` modules; credentials never belong in the cron command. Source/tests are versioned in this repository. See DEPLOY_HOSTINGER.md for the command.
+- Manual production run succeeded at 2026-12-02 16:54 Sarajevo: 30 Galago offers checked, five stock differences updated; both Bedly offers already matched. One new unlisted Shopify variant `46673383260245` has no EAN and was safely skipped. Re-run in the same successful slot does not write again.
+- Cloud storefront handle was renamed back to `bedly-cloud` (same product/variant IDs). The old `bedly-hotel-hotelska-udobnost-kod-kuce` returned 404 and broke the Bedly source. Only the handle was corrected.
+- IMPORTANT: Hosting cron activation is still pending authenticated Hostinger panel access. Do not claim the six-hour schedule is active until a saved cron job is verified. Planned hosting trigger: minute 15 every hour; successful six-hour slots deduplicate, so normal stock updates occur at 00:15/06:15/12:15/18:15 Sarajevo, with hourly retries for failed slots. The user must sign in to the opened Hostinger tab before this can be completed.
+- User preference: never send email or other external messages without explicit confirmation of that specific sending action. This stock task does not authorize sending any message.
+
 ### Courier settlement email reconciliation, 2026-11-17
 
 - The original daily 07:00 mailbox worker reads `cs@expressone.ba` status notifications, which mostly contain delivery problems/returns. It did not read the daily remittance spreadsheets sent by `danira.borovina@expressone.ba`; this caused settled orders to remain active.

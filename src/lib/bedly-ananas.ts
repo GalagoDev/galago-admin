@@ -15,7 +15,7 @@ export const BEDLY_ANANAS_PRODUCTS = [
   {
     productId: 9409184596156,
     variantId: 47011719217340,
-    handle: "bedly-hotel-hotelska-udobnost-kod-kuce",
+    handle: "bedly-cloud",
     inventorySku: "17",
     inventoryName: "Bedly cloud jastuk",
     unitsPerPack: 2,
