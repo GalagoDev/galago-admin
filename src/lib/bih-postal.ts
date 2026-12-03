@@ -66,6 +66,8 @@ const officialEntries: { place: string; normalized: string; postalCode: string }
 }));
 // HP Mostar lists this delivery office separately: https://www.post.ba/o-nama/popis-postanskih-ureda
 officialEntries.push({ place: "Livno", normalized: "livno", postalCode: "80101" });
+// BH Post lists this delivery office separately: https://www.posta.ba/postanska-mreza/
+officialEntries.push({ place: "Sapna", normalized: "sapna", postalCode: "75411" });
 
 const primaryPlaceLabels = new Map<string, string>();
 const postalCodes: Record<string, string> = {};
@@ -107,7 +109,16 @@ for (const [place, code] of Object.entries(PREFERRED_POSTAL_CODES)) {
 }
 
 export function codesForDeliveryPlace(place: string) {
-  return [...(deliveryCodes.get(normalizeBosnianText(place)) || [])];
+  const key = normalizeBosnianText(place);
+  const exact = deliveryCodes.get(key);
+  if (exact) return [...exact];
+  // Some checkout labels include the office number and ZIP, e.g. "Istočno Sarajevo 1 71123".
+  // Only accept the embedded ZIP if the directory independently confirms it for this city.
+  const label = /^(.+?) (\d{5})$/.exec(key);
+  if (!label) return [];
+  const town = label[1];
+  const codes = deliveryCodes.get(town) ?? deliveryCodes.get(town.replace(/ \d{1,2}$/, ""));
+  return codes?.has(label[2]) ? [label[2]] : [];
 }
 
 const preferredDeliveryCodes = new Map(Object.entries(PREFERRED_POSTAL_CODES).map(([name, zip]) => [normalizeBosnianText(name), zip]));
