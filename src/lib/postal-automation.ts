@@ -14,7 +14,10 @@ export function pendingPostal(row: SheetOrderRow) {
     const routed = settlementZip(row.adresa, lookupPlaceByPostalCode(row.grad) || "");
     if (routed && routed !== row.grad) return true;
   }
-  return !!c.reason && !(c.automated === "check" && c.assessedVersion === "zip3");
+  if (!c.reason) return false;
+  if (c.automated !== "check" || c.assessedVersion !== "zip3") return true;
+  // Retry a previously held row only if the updated routing rules resolve it.
+  return !!c.routed && !row.postalReview?.endsWith(":routed-check");
 }
 
 // Accept a model's spelling repair only when one directory name is exactly one edit away.
@@ -59,14 +62,16 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   let zip = row.grad;
   let status = "check";
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
-  const municipality = city || (!source && !written && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
+  const municipality = city || written || (!source && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
   const routed = municipality ? settlementZip(row.adresa,municipality) : "";
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   const historyConflict = deliveredZips.size > 1 || (history && candidates.length && !candidates.includes(history));
   const addressConflict = written && street.city && candidates.length && !codesForDeliveryPlace(street.city).some(c => candidates.includes(c));
-  if (!source?.uncertain && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
+  const confirmedPair = routed && !printed && !written.includes("/") && (!row.grad || row.grad === routed);
+  if ((!source?.uncertain || confirmedPair) && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
     if (routed) {
-      if ((!printed || printed === routed) && (!history || history === routed)) finish(routed);
+      const municipalDefault = printed === defaultDeliveryZip(city) && !codesForDeliveryPlace(city).includes(routed);
+      if ((!printed || printed === routed || municipalDefault) && (!history || history === routed)) finish(routed);
     }
     else if (candidates.length && (!printed || candidates.includes(printed))) {
       const fallback = candidates.length === 1 ? candidates[0] :
@@ -82,7 +87,8 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   }
   const after = { ...row, grad: zip, postalEvidence: evidence };
   return { before: previous.stamp, previousReview: row.postalReview || "", number: row.sheetRowNumber, zip, evidence,
-    review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) : "") };
+    review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) :
+      status === "check" && routed ? ":routed-check" : "") };
 }
 
 export function deliveredAddressIndex(rows: SheetOrderRow[]) {

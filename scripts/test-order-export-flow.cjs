@@ -232,6 +232,30 @@ async function expectRedirect(run, location) {
   assert.ok(bulk.every(r=>sheetPostalReview(r).automated==="kept" && !sheetPostalReview(r).reason));
   assert.equal(await runPostalBatch(bulk,rows),0,"no repeated calls for unchanged rows");
   const base = {...bulk[0],postalReview:""};
+  for (const [city,adresa,grad,printed,expected] of [
+    ["Laktasi Kosjerovo","Lijevcanski put 1","","","78255"],
+    ["Gračanica","Lukavica BB Ograđenica","75327","75327","75327"],
+    ["Doboj","Miljkovac, 10","","","74101"],
+    ["zivinice","novo naselje djurdjevik","","","75272"],
+    ["Kostrc-Orasje","Ulica 1","76276","","76276"],
+    ["Banja Luka","Čokori bb","78000","78000","78202"],
+  ]) {
+    const held = {...base,grad,adresa};
+    held.postalEvidence = JSON.stringify({city,zip:printed,uncertain:!printed,owner:postalOwner(held.primalac,held.brojTelefona,adresa,held.sourceId)});
+    held.postalReview = "zip3:check:" + postalStamp(held);
+    if (pendingPostal(held)) {
+      const update = planPostal(held,undefined,new Set());
+      Object.assign(held,{grad:update.zip,postalReview:update.review});
+    }
+    assert.equal(held.grad,expected,city);
+    assert.equal(sheetPostalReview(held).reason,"",city);
+    assert.equal(pendingPostal(held),false,city);
+  }
+  const disputed = {...base,grad:"",adresa:"Miljkovac, 10"};
+  const conflict = planPostal(disputed,{city:"Doboj",zip:"",uncertain:true},new Set(["71000"]));
+  const unresolved = {...disputed,postalEvidence:conflict.evidence,postalReview:conflict.review};
+  assert.ok(sheetPostalReview(unresolved).reason);
+  assert.equal(pendingPostal(unresolved),false,"conflicting history must not loop on export");
   assert.equal(planPostal({...base,grad:"77000",adresa:"Vikići bb"},undefined,new Set()).zip,"77203");
   const asciiVillage = {...base,grad:"77000",adresa:"Vikici bb"};
   asciiVillage.postalReview = "zip2:kept:" + postalStamp(asciiVillage);

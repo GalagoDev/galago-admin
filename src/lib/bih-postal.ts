@@ -87,6 +87,8 @@ for (const [place, postalCode] of Object.entries(PREFERRED_POSTAL_CODES)) {
 export const BIH_POSTAL_CODES: Record<string, string> = Object.freeze(postalCodes);
 
 const placeByPostalCode = new Map<string, string>();
+// BH Pošta, Lukavica (Gračanica). Do not map an unqualified Lukavica to this office.
+placeByPostalCode.set("75327", "Lukavica");
 for (const entry of officialEntries) {
   if (!placeByPostalCode.has(entry.postalCode)) placeByPostalCode.set(entry.postalCode, entry.place);
 }

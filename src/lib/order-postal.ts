@@ -42,8 +42,8 @@ export function textPostalSource(text: string, transcribedCity: string, transcri
 }
 
 export function intakeZip(source: PostalSource, address = "") {
-  if (source.uncertain) return "";
   const routed = settlementZip(address, source.city);
+  if (source.uncertain && (!routed || source.zip || source.city.includes("/"))) return "";
   if (source.zip) {
     if (!isDirectoryZip(source.zip) || (routed && routed !== source.zip)) return "";
     const codes = codesForDeliveryPlace(source.city);

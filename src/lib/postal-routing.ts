@@ -3,23 +3,37 @@ import routing from "./bih-settlement-routing.json" with { type: "json" };
 
 const settlements: Record<string,string[][]> = routing;
 // Verified against the printed name in the BH Post handbook, p. 214: the PDF text layer reads VIKIDI.
-const printedPlaceKeys: Record<string, string> = { vikici: "vikidi" };
+const printedPlaceKeys: Record<string, string> = { vikici: "vikidi", kosjerovo: "kosijerovo" };
 
 // The historical handbook has a broken capital Ć glyph. Use it only with corroborating
 // municipality and a ZIP that still exists in the current directory, never for a street name.
 export function settlementZip(address: string, municipality: string) {
   const codes = new Set<string>();
-  const towns = [norm(municipality), norm(municipality.replace(/ć/ig,"d"))];
-  for (const field of address.split(/[,;\n]/)) {
-    const place = field.trim().replace(/\s+b\.?\s*b\.?$/iu,"").trim();
-    if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
+  function addPlace(place: string, town: string) {
+    const towns = [norm(town), norm(town.replace(/ć/ig,"d"))];
     const key = norm(place);
+    // HP Mostar's current express directory lists Kostrč separately from Tolisa.
+    if (key === "kostrc" && towns.includes("orasje")) codes.add("76276");
     const keys = new Set([key,norm(place.replace(/ć/ig,"d"))]);
     if (Object.hasOwn(printedPlaceKeys,key)) keys.add(printedPlaceKeys[key]);
     for (const k of keys) {
       const options = Object.hasOwn(settlements,k) ? settlements[k] : [];
-      for (const [code,town] of options) if (towns.includes(town) && isDirectoryZip(code)) codes.add(code);
+      for (const [code,townKey] of options) if (towns.includes(townKey) && isDirectoryZip(code)) codes.add(code);
     }
+  }
+  // Some order sources put both the municipality and settlement in the city field.
+  if (!codesForDeliveryPlace(municipality).length && !/[\d/]/.test(municipality)) {
+    const words = municipality.trim().split(/[\s,–-]+/);
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0,i).join(" "), b = words.slice(i).join(" ");
+      if (codesForDeliveryPlace(a).length) addPlace(b,a);
+      if (codesForDeliveryPlace(b).length) addPlace(a,b);
+    }
+  }
+  for (const field of address.split(/[,;\n]/)) {
+    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"").trim();
+    if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
+    addPlace(place,municipality);
   }
   return codes.size === 1 ? [...codes][0] : "";
 }
