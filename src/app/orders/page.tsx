@@ -81,7 +81,7 @@ export default async function OrdersPage({
         </>
       }
       headerAction={
-        <OrderExportButton label={`Preuzmi Excel: ${exportWindow.startLabel} 08:00 - ${exportWindow.endLabel} 08:00`} />
+        <OrderExportButton key={exportWindow.marker} cycle={exportWindow.marker} label={`Preuzmi Excel: ${exportWindow.startLabel} 08:00 - ${exportWindow.endLabel} 08:00`} />
       }
     />
   );

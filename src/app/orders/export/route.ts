@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as XLSX from "xlsx";
 
 import { markLastExportedOrder } from "@/lib/google-orders";
@@ -58,15 +59,25 @@ function exportError(request: Request, error: string, status: number) {
     : new Response(error, { status, headers: RESPONSE_HEADERS });
 }
 
-async function createExport(request: Request, scanned = false): Promise<Response> {
+// Stable across ZIP/address corrections and row sorting. Never select by sheet position alone.
+function orderKey(order: SheetOrderRow) {
+  return createHash("sha256").update(JSON.stringify([order.sourceId, order.receivedAt,
+    order.dateLabel, order.primalac, order.brojTelefona, order.artikal, order.otkupnina])).digest("hex");
+}
+
+async function createExport(request: Request, retry?: Set<string>, scanned?: string): Promise<Response> {
   const window = getOperationalExportWindow();
   const [rows, returnedRows] = await Promise.all([
     getOrdersSheetRows({ fresh: true }),
     getReturnedSheetRows({ fresh: true }),
   ]);
-  const orders = rows
+  const cycle = rows
     .filter(isActiveOrderRow)
     .filter((row) => isOrderInOperationalExportWindow(row, window));
+  const orders = retry ? cycle.filter(row => retry.has(orderKey(row))) : cycle;
+  if (retry && (orders.length !== retry.size || new Set(orders.map(orderKey)).size !== retry.size)) {
+    return exportError(request, "Lista zadržanih narudžbi se promijenila. Dopuna nije izvezena.", 422);
+  }
 
   if (orders.length === 0) {
     return exportError(request, `Nema aktivnih narudžbi za ciklus ${window.startLabel} 08:00 - ${window.endLabel} 08:00.`, 404);
@@ -77,32 +88,47 @@ async function createExport(request: Request, scanned = false): Promise<Response
     const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
     return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
   }
-  if (orders.some(pendingPostal)) {
-    if (!scanned) {
-      try { await runPostalBatch(orders, rows); }
-      catch { return exportError(request, "Automatska provjera ZIP-a trenutno nije uspjela. Pokušaj ponovo.", 503); }
-      return createExport(request, true);
+  const retryHeld = !!retry && scanned === undefined && !orders.some(pendingPostal);
+  const pending = orders.find(row => pendingPostal(row) || (retryHeld && sheetPostalReview(row).reason));
+  if (pending) {
+    const next = sheetPostalReview(pending).stamp;
+    if (scanned === undefined) {
+      let previous = next;
+      try { await runPostalBatch(orders, rows, retryHeld); }
+      catch {
+        // Re-read after a failed batch: some corrections may already be saved.
+        previous = "offline";
+      }
+      return createExport(request, retry, previous);
     }
-    const redirect = "/orders?view=export&refresh=1#postal-review";
-    return request.headers.get("Accept")?.includes("application/json")
-      ? Response.json({ processing:true, next:sheetPostalReview(orders.find(pendingPostal)!).stamp }, { status:409, headers:RESPONSE_HEADERS })
-      : new Response(null, {status:303, headers:{...RESPONSE_HEADERS, Location:redirect}});
+    if (scanned !== "offline" && next !== scanned) {
+      return request.headers.get("Accept")?.includes("application/json")
+        ? Response.json({ processing:true, next }, { status:409, headers:RESPONSE_HEADERS })
+        : new Response(null, {status:303, headers:{...RESPONSE_HEADERS, Location:"/orders?view=export&refresh=1#postal-review"}});
+    }
   }
 
-  const unresolvedRisks = unresolvedOrderRisks(assessOrderRisks(orders, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts()));
+  const ready: SheetOrderRow[] = [];
+  const held = [];
+  for (const row of orders) {
+    const { reason } = sheetPostalReview(row);
+    if (reason || pendingPostal(row)) {
+      held.push({ key: orderKey(row), name: row.primalac, row: row.sheetRowNumber });
+    } else ready.push(row);
+  }
+  if (!ready.length) return exportError(request,
+    `Nijedna narudžba još nema potvrđen ZIP. Nisu izvezeni: ${held.map(o => o.name).join(", ")}.`, 422);
+
+  const unresolvedRisks = unresolvedOrderRisks(assessOrderRisks(ready, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts()));
   if (unresolvedRisks.length > 0) {
     return request.headers.get("Accept")?.includes("application/json")
       ? Response.json({ redirect: REVIEW_PATH }, { status: 409, headers: RESPONSE_HEADERS })
       : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: REVIEW_PATH } });
   }
 
-  const unresolved = orders.filter(order => sheetPostalReview(order).reason);
-  if (unresolved.length) return exportError(request,
-    `Excel nije izvezen: iz dostupnih podataka nije moguće pouzdano odrediti dostavni ZIP za: ${unresolved.map(o => o.primalac).join(", ")}. Nijedna narudžba nije označena kao poslana.`, 422);
-
-  const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...orders.map(toExportRow)]);
+  const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...ready.map(toExportRow)]);
   // Phone identifiers must survive Excel display, resaving and courier import as literal digits.
-  for (let i = 0; i < orders.length; i++) worksheet[`D${i + 2}`].z = "@";
+  for (let i = 0; i < ready.length; i++) worksheet[`D${i + 2}`].z = "@";
   worksheet["!cols"] = [
     { width: 21.85546875 },
     { width: 27.7109375 },
@@ -115,7 +141,7 @@ async function createExport(request: Request, scanned = false): Promise<Response
     { width: 22.140625 },
     { width: 27 },
   ];
-  worksheet["!rows"] = [{ hpt: 21 }, ...orders.map(() => ({ hpt: 15.75 }))];
+  worksheet["!rows"] = [{ hpt: 21 }, ...ready.map(() => ({ hpt: 15.75 }))];
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Sheet1");
@@ -126,17 +152,25 @@ async function createExport(request: Request, scanned = false): Promise<Response
     compression: true,
   });
   await markLastExportedOrder(
-    orders.at(-1)!.sheetRowNumber,
+    ready.at(-1)!.sheetRowNumber,
     window.marker,
-    `${window.startLabel} 08:00 - ${window.endLabel} 08:00`,
+    `${window.startLabel} 08:00 - ${window.endLabel} 08:00` +
+      (retry ? " (dopuna)" : "") + (held.length ? ` (izvezeno ${ready.length} od ${orders.length})` : ""),
   );
 
   const filenameDate = window.endLabel.split("/").reverse().join("-");
+  const suffix = held.length ? `-DIO-${ready.length}-od-${orders.length}` : "";
+  const filename = `IMPORT-ELKO-${filenameDate}${retry ? "-DOPUNA" : ""}${suffix}.xlsx`;
+  // Keep buyer names out of HTTP headers, filenames and the courier worksheet.
+  if (held.length && request.headers.get("X-Export-Report") === "1") {
+    return Response.json({ filename, held, count: ready.length, workbook: output.toString("base64") },
+      { headers: RESPONSE_HEADERS });
+  }
 
   return new Response(new Uint8Array(output), {
     headers: {
       ...RESPONSE_HEADERS,
-      "Content-Disposition": `attachment; filename="IMPORT-ELKO-${filenameDate}.xlsx"`,
+      "Content-Disposition": `attachment; filename="${filename}"`,
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     },
   });
@@ -145,7 +179,15 @@ async function createExport(request: Request, scanned = false): Promise<Response
 export async function GET(request: Request) {
   const startedAt = Date.now();
   try {
-    const response = await createExport(request);
+    let retry: Set<string> | undefined;
+    if (request.method === "POST") {
+      const keys = await request.json().catch(() => null);
+      if (!Array.isArray(keys) || !keys.length || !keys.every(k => typeof k === "string" && /^[0-9a-f]{64}$/.test(k))) {
+        return exportError(request, "Nevažeća lista za dopunu.", 400);
+      }
+      retry = new Set(keys);
+    }
+    const response = await createExport(request, retry);
     console.info("Order export response", { status: response.status, durationMs: Date.now() - startedAt });
     return response;
   } catch (error) {
@@ -159,3 +201,5 @@ export async function GET(request: Request) {
     return exportError(request, "Excel nije preuzet jer priprema ili upis oznake u Google Sheets nije uspio. Pokušajte ponovo.", 503);
   }
 }
+
+export const POST = GET;

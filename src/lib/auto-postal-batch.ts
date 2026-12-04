@@ -59,8 +59,11 @@ async function reviewBatch(selected: SheetOrderRow[], history: SheetOrderRow[]) 
   return saved + await persistPostalBatch(needsAI.map(p=>p.update));
 }
 
-export function runPostalBatch(orders: SheetOrderRow[], history: SheetOrderRow[]) {
-  const selected = orders.filter(isActiveOrderRow).filter(pendingPostal).slice(0,POSTAL_BATCH_SIZE);
+export function runPostalBatch(orders: SheetOrderRow[], history: SheetOrderRow[], retryHeld = false) {
+  // A supplement can use newer delivery history even if the original row hasn't changed.
+  const selected = orders.filter(isActiveOrderRow)
+    .filter(r => pendingPostal(r) || (retryHeld && !!sheetPostalReview(r).reason))
+    .slice(0,POSTAL_BATCH_SIZE);
   if (!selected.length) return Promise.resolve(0);
   const key = selected.map(r=>sheetPostalReview(r).stamp).join(":");
   const running = inFlight.get(key);

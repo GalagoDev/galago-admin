@@ -65,9 +65,11 @@ async function persist(references, decision) {
 }
 const originalLoad = Module._load;
 let aiCalls = 0;
+let aiOffline = false;
 Module._load = function (request, parent, isMain) {
   if (request === "openai") return class { chat = {completions:{create:async input=>{
     aiCalls++;
+    if (aiOffline) throw new Error("Test service unavailable");
     const entries = JSON.parse(input.messages[1].content);
     return {choices:[{message:{content:JSON.stringify({rows:entries.map(({i})=>({i,city:"",quote:""}))})}}]};
   }}}; };
@@ -113,7 +115,18 @@ async function expectRedirect(run, location) {
 }
 
 (async () => {
-  const { GET } = require("../src/app/orders/export/route.ts");
+  const { GET, POST } = require("../src/app/orders/export/route.ts");
+  const report = (keys) => (keys ? POST : GET)(new Request("http://localhost/orders/export", {
+    method:keys ? "POST" : "GET", body:keys ? JSON.stringify(keys) : undefined,
+    headers:{Accept:"application/json","X-Export-Report":"1"},
+  }));
+  const recipients = bytes => {
+    const book = XLSX.read(bytes,{type:"buffer"});
+    assert.deepEqual(book.SheetNames,["Sheet1"]);
+    const lines = XLSX.utils.sheet_to_json(book.Sheets.Sheet1,{header:1});
+    assert.equal(lines[0].length,10);
+    return lines.slice(1).map(r=>r[0]);
+  };
   const get = (json = false) => GET(new Request("http://localhost/orders/export", { headers: json ? { Accept: "application/json" } : {} }));
   const Page = require("../src/app/orders/page.tsx").default;
   const actions = require("../src/app/actions/order-risk.ts");
@@ -168,12 +181,47 @@ async function expectRedirect(run, location) {
   rows[1].grad = "99999";
   const evidence = rows[1].postalEvidence;
   rows[1].postalEvidence = "";
-  const unknown = await get(true);
-  assert.equal(unknown.status, 422, "never export an unknown code or a partial list");
-  assert.match((await unknown.json()).error, /Safe Buyer/);
+  aiOffline = true;
+  const offline = await report();
+  assert.equal(offline.status,200);
+  assert.equal((await offline.json()).count,2,"AI outage must not block valid rows");
+  exportMarkers.pop();
+  aiOffline = false;
+  const unknown = await report();
+  assert.equal(unknown.status,200);
+  const partial = await unknown.json();
+  assert.equal(partial.count,2);
+  assert.match(partial.filename,/DIO-2-od-3/);
+  assert.deepEqual(partial.held.map(h=>[h.row,h.name]),[[6,"Safe Buyer"]]);
+  assert.deepEqual(recipients(Buffer.from(partial.workbook,"base64")),["Repeated Buyer","Older Block Buyer"]);
+  assert.equal(exportMarkers.pop()[0],11);
+  const direct = await get();
+  assert.match(direct.headers.get("Content-Disposition"),/DIO-2-od-3/);
+  assert.deepEqual(recipients(Buffer.from(await direct.arrayBuffer())),["Repeated Buyer","Older Block Buyer"]);
+  exportMarkers.pop();
+  const keys = partial.held.map(h=>h.key);
+  const beforeRetry = aiCalls;
+  assert.equal((await report(keys)).status,422,"all held: no empty workbook");
+  assert.ok(aiCalls > beforeRetry,"retry even if the held row is unchanged");
+  assert.equal((await report([])).status,400);
+  assert.equal((await report(["0".repeat(64)])).status,422,"never substitute a different buyer");
   assert.equal(exportMarkers.length, 1);
   rows[1].postalEvidence = evidence;
   rows[1].grad = "71000";
+  rows[1].sheetRowNumber = 9;
+  const supplement = await report(keys);
+  assert.equal(supplement.status,200);
+  assert.match(supplement.headers.get("Content-Disposition"),/DOPUNA/);
+  assert.deepEqual(recipients(Buffer.from(await supplement.arrayBuffer())),["Safe Buyer"]);
+  assert.equal(exportMarkers.pop()[0],9,"use the corrected order's new position");
+  rows[1].sheetRowNumber = 6;
+  const last = rows[4];
+  const savedLast = {...last};
+  Object.assign(last,{grad:"",postalEvidence:"",postalReview:""});
+  const tail = await report();
+  assert.deepEqual((await tail.json()).held.map(h=>h.row),[11]);
+  assert.equal(exportMarkers.pop()[0],7,"never mark a held last row");
+  Object.assign(last,savedLast);
   for (const invalid of ["", "+387 62 123 45", "067 123 456"]) {
     rows[1].brojTelefona = invalid;
     const badPhone = await get(true);
