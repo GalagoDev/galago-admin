@@ -189,10 +189,11 @@ async function extractWithOpenAI(input: {
       if (!phoneCandidatesFromText(sourceText).length) verifyImagePhone(parsed.brojTelefona, checked.phone);
       const cities = [...new Set([postal.city, parsed.grad, checked.city].map(normalizeBosnianText).filter(Boolean))];
       const zips = [...new Set([postal.zip, parsed.printedZip, checked.zip].map(s => s.trim()).filter(Boolean))];
+      const conflict = postal.conflict || cities.length > 1 || zips.length > 1
+        || (!postal.city && normalizeBosnianText(parsed.grad) !== normalizeBosnianText(checked.city))
+        || (!postal.zip && parsed.printedZip.trim() !== checked.zip.trim());
       postal = { city: postal.city || parsed.grad || checked.city, zip: zips.join(" / "),
-        uncertain: postal.uncertain || cities.length > 1 || zips.length > 1
-          || (!postal.city && normalizeBosnianText(parsed.grad) !== normalizeBosnianText(checked.city))
-          || (!postal.zip && parsed.printedZip.trim() !== checked.zip.trim()) };
+        conflict, inline: postal.inline, uncertain: postal.uncertain || conflict };
     }
     const order = normalizeDraft(parsed, artikalOverride, sourceText, Boolean(input.imageBytes), postal);
     assertUsableOrder(order);

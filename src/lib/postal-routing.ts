@@ -1,4 +1,4 @@
-import { codesForDeliveryPlace, isDirectoryZip, normalizeBosnianText as norm, preferredDeliveryZip } from "./bih-postal.ts";
+import { codesForDeliveryPlace, isDirectoryZip, lookupPlaceByPostalCode, normalizeBosnianText as norm, preferredDeliveryZip } from "./bih-postal.ts";
 import routing from "./bih-settlement-routing.json" with { type: "json" };
 
 const settlements: Record<string,string[][]> = routing;
@@ -31,11 +31,23 @@ export function settlementZip(address: string, municipality: string) {
     }
   }
   for (const field of address.split(/[,;\n]/)) {
-    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"").trim();
+    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"")
+      .replace(/\s+(?:br\.?\s*)?\d+[a-z]?(?:\/\d+)?$/iu, "").trim();
     if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
     addPlace(place,municipality);
   }
   return codes.size === 1 ? [...codes][0] : "";
+}
+
+// A municipal ZIP can disambiguate same-named villages in different municipalities.
+export function printedSettlement(city: string, printed: string) {
+  const town = lookupPlaceByPostalCode(printed);
+  if (!town || defaultDeliveryZip(town) !== printed || /[\/\d]/.test(city) || codesForDeliveryPlace(city).length) return "";
+  const place = norm(city).replace(/^tomislavgad /, "tomislavgrad ");
+  const reversed = place.replace(/^(donja|gornja|donji|gornji) (.+)$/, "$2 $1");
+  const prefix = norm(town) + " ";
+  const village = place.startsWith(prefix) ? place.slice(prefix.length) : place;
+  return settlementZip(village,town) || (reversed !== place ? settlementZip(reversed,town) : "");
 }
 
 export function defaultDeliveryZip(city: string) {

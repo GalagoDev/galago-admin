@@ -1,7 +1,7 @@
 import { codesForDeliveryPlace, isDirectoryZip, normalizeBosnianText } from "./bih-postal.ts";
-import { defaultDeliveryZip, settlementZip } from "./postal-routing.ts";
+import { defaultDeliveryZip, printedSettlement, settlementZip } from "./postal-routing.ts";
 
-export type PostalSource = { city: string; zip: string; uncertain?: boolean };
+export type PostalSource = { city: string; zip: string; uncertain?: boolean; conflict?: boolean; inline?: boolean };
 export type SavedPostalSource = PostalSource & { owner: string };
 export const postalOwner = (name: string, phone: string, address: string, sourceId: string) =>
   JSON.stringify([normalizeBosnianText(name), phone.replace(/\D/g, ""), normalizeBosnianText(address), sourceId]);
@@ -38,26 +38,40 @@ export function textPostalSource(text: string, transcribedCity: string, transcri
   const needsContext = Boolean(inline && !cities.has(modelCity));
   if (needsContext) cities.set(modelCity, transcribedCity);
   if (inline && /^\d{5}$/.test(transcribedZip) && inline.match(/\b\d{5}\b/g)?.includes(transcribedZip)) zips.add(transcribedZip);
-  return { city: [...cities.values()].join(" / "), zip: [...zips].join(" / "), uncertain: needsContext || cities.size > 1 || zips.size > 1 };
+  const conflict = cities.size > 1 || zips.size > 1;
+  return { city: [...cities.values()].join(" / "), zip: [...zips].join(" / "), uncertain: needsContext || conflict,
+    inline: needsContext, conflict: conflict || !!(needsContext && /\b(?:ulica|ul|put|trg|avenija)\.?\s*$/i.test(
+      normalizeBosnianText(inline || "").split(modelCity)[0])) };
+}
+
+// 79101 is a counter office, not the delivery office (BH Post handbook, p. 27).
+export function deliveryCode(city: string, zip: string) {
+  return normalizeBosnianText(city) === "prijedor" && zip === "79101" ? "79102" : zip;
 }
 
 export function intakeZip(source: PostalSource, address = "") {
-  const routed = settlementZip(address, source.city);
-  if (source.uncertain && (!routed || source.zip || source.city.includes("/"))) return "";
-  if (source.zip) {
-    if (!isDirectoryZip(source.zip) || (routed && routed !== source.zip)) return "";
+  if (source.conflict || source.city.includes("/") || source.zip.includes("/")) return "";
+  const printed = deliveryCode(source.city, source.zip);
+  const village = printedSettlement(source.city, printed);
+  const routed = settlementZip(address, source.city) || village;
+  const city = normalizeBosnianText(source.city);
+  if (source.uncertain && !routed && (!source.inline || !address.trim() || !city ||
+      (" " + normalizeBosnianText(address) + " ").includes(" " + city + " "))) return "";
+  if (printed) {
+    if (village && routed === village) return village;
+    if (!isDirectoryZip(printed) || (routed && routed !== printed)) return "";
     const codes = codesForDeliveryPlace(source.city);
-    return !codes.length || routed === source.zip || codes.includes(source.zip) ? source.zip : "";
+    return !codes.length || routed === printed || codes.includes(printed) ? printed : "";
   }
   return routed || defaultDeliveryZip(source.city);
 }
 
 export function inspectPostal(zip: string, source: PostalSource | null, address = "") {
   const candidates = source ? codesForDeliveryPlace(source.city) : [];
-  const routed = source?.city ? settlementZip(address, source.city) : "";
+  const routed = source?.city ? settlementZip(address, source.city) || printedSettlement(source.city,source.zip) : "";
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   let reason = "";
-  if (source?.uncertain) reason = "Izvorni podaci o mjestu ili ZIP-u nisu jednoznačni.";
+  if (source?.uncertain || source?.conflict) reason = "Izvorni podaci o mjestu ili ZIP-u nisu jednoznačni.";
   else if (!isDirectoryZip(zip)) reason = "ZIP nedostaje ili nije u imeniku.";
   else if (!source?.city) reason = "Nema izvornog mjesta za poređenje.";
   else if (!candidates.length) reason = "Izvorno mjesto nije prepoznato u imeniku.";

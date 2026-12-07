@@ -68,6 +68,8 @@ const officialEntries: { place: string; normalized: string; postalCode: string }
 officialEntries.push({ place: "Livno", normalized: "livno", postalCode: "80101" });
 // BH Post lists this delivery office separately: https://www.posta.ba/postanska-mreza/
 officialEntries.push({ place: "Sapna", normalized: "sapna", postalCode: "75411" });
+officialEntries.push({ place: "Begov Han", normalized: "begov han", postalCode: "72233" });
+officialEntries.push({ place: "Prozor-Rama", normalized: "prozor rama", postalCode: "88440" });
 
 const primaryPlaceLabels = new Map<string, string>();
 const postalCodes: Record<string, string> = {};

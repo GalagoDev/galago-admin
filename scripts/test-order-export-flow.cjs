@@ -322,7 +322,32 @@ async function expectRedirect(run, location) {
   assert.equal(corrected.zip, "79102");
   assert.equal(sheetPostalReview({...oldCheck,grad:corrected.zip,postalReview:corrected.review}).reason,"");
   assert.equal(planPostal({...base,grad:"71000",adresa:"Ulica Primjer 45"},undefined,new Set(),{city:"",quote:""}).zip,"71000");
-  assert.equal(planPostal({...base,grad:"79101",adresa:"Tomasica bb"},{city:"Prijedor",zip:"79101"},new Set()).review.split(":")[1], "check");
+  assert.equal(planPostal({...base,grad:"79101",adresa:"Tomasica bb"},{city:"Prijedor",zip:"79101"},new Set()).zip, "79102");
+  for (const [city,adresa,grad,zip,expected] of [
+    ["Sarajevo","Primjer 12","","","71000"],
+    ["Zenica","Primjer 3","72000","","72000"],
+    ["Prozor Rama","Ometala 1","","88440","88440"],
+    ["Trebinje","Primjer 1","","89101","89101"],
+    ["Obudovac","bb","","","76235"],
+    ["Kalesija","Raskrsce","","","75260"],
+    ["Tomislavgad Mokronoge","br 1","","80240","80249"],
+    ["Donja Čadjavica","","","76300","76323"],
+    ["Begov Han","Rijeka bb","","","72233"],
+    ["Zvornik","Trnovica 87","75413","75413","75413"],
+    ["Ilijaš","Ljubina br. 15","71385","71385","71385"],
+  ]) {
+    const r = {...base,sourceId:"telegram:test",grad,adresa};
+    r.postalEvidence = JSON.stringify({city,zip,uncertain:true,owner:postalOwner(r.primalac,r.brojTelefona,adresa,r.sourceId)});
+    r.postalReview = "zip3:check:" + postalStamp(r);
+    assert.ok(pendingPostal(r),city);
+    const p = planPostal(r,undefined,new Set());
+    assert.equal(p.zip,expected,city);
+    const checked = {...r,grad:p.zip,postalReview:p.review};
+    assert.equal(sheetPostalReview(checked).reason,"",city);
+    assert.equal(pendingPostal(checked),false,city);
+    r.postalEvidence = JSON.stringify({...JSON.parse(r.postalEvidence),conflict:true});
+    assert.match(planPostal(r,undefined,new Set()).review,/^zip3:check:/,city);
+  }
   console.log("Export flow passed: structured errors, review redirect, exact cycle, multi-date approval, exclusion, download control and XLSX output. No live data accessed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => {
   if (originalAppPassword === undefined) delete process.env.APP_PASSWORD;

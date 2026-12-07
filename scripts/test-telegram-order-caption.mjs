@@ -97,6 +97,11 @@ assert.ok(inspectPostal("71000",{city:"Istočno Sarajevo 1 71000",zip:"71000"}).
 assert.ok(inspectPostal("71123",{city:"Istočno Sarajevo 1 71123",zip:"71000"}).reason);
 assert.ok(textPostalSource("Tuzla 75000\nZIP: 71000", "Tuzla", "71000").uncertain);
 assert.ok(textPostalSource("Ulica Sarajevo bb", "Sarajevo", "").uncertain);
+assert.equal(intakeZip(textPostalSource("Ulica Sarajevo bb", "Sarajevo", ""),"Ulica bb"),"");
+assert.equal(intakeZip(textPostalSource("Kupac Primjer 22 Sarajevo 061123456", "Sarajevo", ""),"Primjer 22"),"71000");
+assert.equal(intakeZip(textPostalSource("Tuzla 75000\nZIP: 71000","Tuzla","71000"),"Primjer 1"),"");
+assert.equal(intakeZip({city:"Zvornik",zip:"75413"},"Trnovica 87"),"75413");
+assert.equal(intakeZip({city:"Zvornik",zip:""},"Ulica Trnovica 87"),"75400");
 assert.equal(intakeZip(textPostalSource("Grad: Kozarska Dubica", "", "")), "79240");
 
 assert.ok(Object.keys(bosniaPostalCodes).length >= 400);

@@ -1,6 +1,6 @@
 import { BIH_POSTAL_CODES, codesForDeliveryPlace, isDirectoryZip, lookupPlaceByPostalCode, normalizeBosnianText as norm } from "./bih-postal.ts";
-import { defaultDeliveryZip, settlementZip } from "./postal-routing.ts";
-import { postalOwner, type PostalSource } from "./order-postal.ts";
+import { defaultDeliveryZip, printedSettlement, settlementZip } from "./postal-routing.ts";
+import { deliveryCode, intakeZip, postalOwner, type PostalSource } from "./order-postal.ts";
 import { postalStamp, sheetPostalReview } from "./sheet-postal-review.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
 
@@ -16,8 +16,8 @@ export function pendingPostal(row: SheetOrderRow) {
   }
   if (!c.reason) return false;
   if (c.automated !== "check" || c.assessedVersion !== "zip3") return true;
-  // Retry a previously held row only if the updated routing rules resolve it.
-  return !!c.routed && !row.postalReview?.endsWith(":routed-check");
+  // Revisit old holds once, including rows with no routing match under the previous rules.
+  return !row.postalReview?.endsWith(":review4");
 }
 
 // Accept a model's spelling repair only when one directory name is exactly one edit away.
@@ -55,22 +55,28 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const evidence = !previous.source && recovered ? JSON.stringify({ ...recovered, owner: postalOwner(row.primalac,row.brojTelefona,row.adresa,row.sourceId) }) : row.postalEvidence || "";
   const street = addressPlace(row.adresa, hint);
   const written = source?.city || (!/^\d{5}$/.test(row.grad) ? row.grad : "");
-  const city = written ? namedPlace(written, hint) : street.city;
+  // Verified street/locality pair; don't guess a town from an arbitrary street suffix.
+  const city = written ? namedPlace(written, hint) : street.city ||
+    (!row.grad && /^brace zaimovic (?:\d+[a-z]? )?puracic$/.test(norm(row.adresa)) ? "Puračić" : "");
   const candidates = codesForDeliveryPlace(city);
-  const printed = source?.zip || "";
+  const printed = deliveryCode(city, source?.zip || "");
   const history = deliveredZips.size === 1 ? [...deliveredZips][0] : "";
   let zip = row.grad;
   let status = "check";
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
   const municipality = city || written || (!source && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
-  const routed = municipality ? settlementZip(row.adresa,municipality) : "";
+  const village = printedSettlement(written,printed);
+  const routed = (municipality ? settlementZip(row.adresa,municipality) : "") || village;
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   const historyConflict = deliveredZips.size > 1 || (history && candidates.length && !candidates.includes(history));
   const addressConflict = written && street.city && candidates.length && !codesForDeliveryPlace(street.city).some(c => candidates.includes(c));
   const confirmedPair = routed && !printed && !written.includes("/") && (!row.grad || row.grad === routed);
-  if ((!source?.uncertain || confirmedPair) && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
+  const inlineZip = source?.uncertain && previous.source && row.sourceId.startsWith("telegram:") &&
+    (city || village) && intakeZip({...source,inline:true},row.adresa);
+  const inline = inlineZip && (!row.grad || row.grad === inlineZip);
+  if (!source?.conflict && (!source?.uncertain || confirmedPair || inline) && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
     if (routed) {
-      const municipalDefault = printed === defaultDeliveryZip(city) && !codesForDeliveryPlace(city).includes(routed);
+      const municipalDefault = village === routed || (printed === defaultDeliveryZip(city) && !codesForDeliveryPlace(city).includes(routed));
       if ((!printed || printed === routed || municipalDefault) && (!history || history === routed)) finish(routed);
     }
     else if (candidates.length && (!printed || candidates.includes(printed))) {
@@ -88,7 +94,7 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const after = { ...row, grad: zip, postalEvidence: evidence };
   return { before: previous.stamp, previousReview: row.postalReview || "", number: row.sheetRowNumber, zip, evidence,
     review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) :
-      status === "check" && routed ? ":routed-check" : "") };
+      status === "check" ? ":review4" : "") };
 }
 
 export function deliveredAddressIndex(rows: SheetOrderRow[]) {
