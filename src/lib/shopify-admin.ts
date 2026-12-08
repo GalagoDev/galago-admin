@@ -261,11 +261,3 @@ export async function getShopifyProductsForAnanas(options: { limitProducts?: num
     after = next;
   }
 }
-
-export async function getShopifyProductsForBazzar() {
-  if (shopifyConfig().domain !== "wktcnu-i5.myshopify.com") throw new Error("Bazzar source must be the Galago Shopify store");
-  const data = await shopifyGraphQl<{ shop: { currencyCode: string } }>("query BazzarCurrency { shop { currencyCode } }", {});
-  if (data.shop.currencyCode !== "BAM") throw new Error("Bazzar prices require Shopify currency BAM");
-  // Full catalog, including zero-stock products; never use a product limit here.
-  return getShopifyProductsForAnanas();
-}
