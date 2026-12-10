@@ -239,8 +239,7 @@ function appendOrderToOrdersSheet_(order, shopifyOrderId) {
   ]]);
   sheet.getRange(insertRow, 2).setNote(`Shopify original (${order.phoneSource}): ${order.phoneOriginal || '-'}`);
 
-  sheet.getRange(insertRow, INTERNAL_ID_COLUMN).setValue(shopifyOrderId);
-  sheet.getRange(insertRow, RECEIVED_AT_COLUMN).setValue(new Date().toISOString());
+  sheet.getRange(insertRow, INTERNAL_ID_COLUMN, 1, 5).setValues([[shopifyOrderId, '', new Date().toISOString(), '', '']]);
   sheet.getRange(insertRow, DELIVERED_CHECKBOX_COLUMN).insertCheckboxes();
 
   maintainEmptyRowsForBlock_(sheet, insertRow);
@@ -250,7 +249,7 @@ function findAppendRowInBlock_(sheet, dateRow) {
   const blockInfo = analyzeBlock_(sheet, dateRow);
   if (!blockInfo) throw new Error(`Could not analyze date block at row ${dateRow}`);
 
-  const targetRow = blockInfo.lastFilledRow + 1;
+  const targetRow = blockInfo.firstFreeRow || blockInfo.lastFilledRow + 1;
 
   if (blockInfo.nextDateRow && targetRow >= blockInfo.nextDateRow) {
     sheet.insertRowsBefore(blockInfo.nextDateRow, 1);
@@ -304,30 +303,22 @@ function analyzeBlock_(sheet, dateRow) {
   const blockEnd = nextDateRow ? nextDateRow - 1 : lastRow;
   let lastFilledRow = dateRow;
 
-  for (let r = dateRow + 1; r <= blockEnd; r++) {
-    if (!isRowEmpty_(sheet, r)) lastFilledRow = r;
-  }
-
-  let trailingEmptyRows = 0;
-  for (let r = blockEnd; r >= dateRow + 1; r--) {
-    if (isRowEmpty_(sheet, r)) {
-      trailingEmptyRows++;
-    } else {
-      break;
-    }
+  let firstFreeRow = null;
+  if (blockEnd > dateRow) {
+    const rows = sheet.getRange(dateRow + 1, 1, blockEnd - dateRow, 8).getDisplayValues();
+    rows.forEach((row, i) => {
+      if (row.some(v => String(v).trim() !== '')) lastFilledRow = dateRow + 1 + i;
+      else if (!firstFreeRow) firstFreeRow = dateRow + 1 + i;
+    });
   }
 
   return {
     nextDateRow,
     lastRowInBlock: blockEnd,
     lastFilledRow,
-    trailingEmptyRows,
+    firstFreeRow,
+    trailingEmptyRows: blockEnd - lastFilledRow,
   };
-}
-
-function isRowEmpty_(sheet, row) {
-  const values = sheet.getRange(row, 1, 1, TOTAL_COLUMNS).getDisplayValues()[0];
-  return values.every(v => String(v).trim() === '');
 }
 
 function isDateLabel_(value) {

@@ -3,7 +3,7 @@ import { google, sheets_v4 } from "googleapis";
 import { getGoogleServiceAccountCredentials } from "@/lib/google-auth";
 import { cacheOrdersSheetSnapshot, invalidateSheetCache, isActiveOrderRow } from "@/lib/google-sheets";
 import { planOrderRiskDecisions, type OrderRiskDecision, type OrderRiskReference } from "@/lib/order-risk-decisions";
-import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
+import { orderInsertionPoint, parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getTargetWorkdayLabel } from "@/lib/order-workday";
 import { postalOwner, type PostalSource } from "@/lib/order-postal";
 import { postalStamp } from "@/lib/sheet-postal-review";
@@ -47,46 +47,6 @@ type AppendOrderOptions = {
 };
 
 export type { OrderRiskDecision, OrderRiskReference } from "@/lib/order-risk-decisions";
-
-function indexIsSheetDateRow(index: number, value: string) {
-  return index > 0 && /^\d{2}\/\d{2}\/\d{4}$/.test(value);
-}
-
-function rowHasValue(row: unknown[]) {
-  return row.some((cell) => (cell ?? "").toString().trim() !== "");
-}
-
-function findNextDateRowIndex(rows: unknown[][], dateRowIndex: number) {
-  return rows.findIndex((row, index) => index > dateRowIndex && indexIsSheetDateRow(index, (row[0] ?? "").toString().trim()));
-}
-
-function analyzeDateBlock(rows: unknown[][], dateRowIndex: number) {
-  const nextDateRowIndex = findNextDateRowIndex(rows, dateRowIndex);
-  const blockEndIndex = nextDateRowIndex === -1 ? Math.max(rows.length - 1, dateRowIndex) : nextDateRowIndex - 1;
-  let lastFilledIndex = dateRowIndex;
-
-  for (let index = dateRowIndex + 1; index <= blockEndIndex; index += 1) {
-    const row = rows[index] ?? [];
-    if (rowHasValue(row)) lastFilledIndex = index;
-  }
-
-  let trailingEmptyRows = 0;
-  for (let index = blockEndIndex; index > lastFilledIndex; index -= 1) {
-    const row = rows[index] ?? [];
-    if (!rowHasValue(row)) {
-      trailingEmptyRows += 1;
-    } else {
-      break;
-    }
-  }
-
-  return {
-    nextDateRowIndex,
-    blockEndIndex,
-    lastFilledIndex,
-    trailingEmptyRows,
-  };
-}
 
 function getSheetsClient() {
   const spreadsheetId = process.env.GOOGLE_SHEETS_ID;
@@ -345,26 +305,9 @@ export async function appendOrderToOrdersSheet(input: OrderSheetInput, options: 
     }
   }
 
-  const block = analyzeDateBlock(sheetRows, dateRowIndex);
-  let targetRowIndex = block.lastFilledIndex + 1;
-  let insertedTargetRow = false;
-
-  if (block.nextDateRowIndex !== -1 && targetRowIndex >= block.nextDateRowIndex) {
-    await insertRows(sheets, spreadsheetId, sheetId, block.nextDateRowIndex, 1);
-    targetRowIndex = block.nextDateRowIndex;
-    insertedTargetRow = true;
-  }
-
-  const targetInsideCurrentBlock = targetRowIndex <= block.blockEndIndex;
-  const blankRowsAfterTarget = targetInsideCurrentBlock ? block.blockEndIndex - targetRowIndex : 0;
-  const missingEmptyRows = TRAILING_EMPTY_ROWS - blankRowsAfterTarget;
-
-  if (targetInsideCurrentBlock || insertedTargetRow) {
-    const insertAt = targetInsideCurrentBlock ? block.blockEndIndex + 1 : targetRowIndex + 1;
-    await insertRows(sheets, spreadsheetId, sheetId, insertAt, missingEmptyRows);
-  } else {
-    await insertRows(sheets, spreadsheetId, sheetId, targetRowIndex, TRAILING_EMPTY_ROWS + 1);
-  }
+  const { targetRowIndex, blockEnd, lastOrder } = orderInsertionPoint(sheetRows, dateRowIndex);
+  const needed = Math.max(lastOrder, targetRowIndex) + 1 + TRAILING_EMPTY_ROWS - blockEnd;
+  await insertRows(sheets, spreadsheetId, sheetId, blockEnd, needed);
 
   const otkupnina = String(input.otkupnina || input.vrijednostPosiljke || "").trim();
   const vrijednostPosiljke = String(input.vrijednostPosiljke || input.otkupnina || "").trim();
@@ -382,7 +325,7 @@ export async function appendOrderToOrdersSheet(input: OrderSheetInput, options: 
     sourceId,
     "",
     new Date().toISOString(),
-    null, null, null,
+    "", "", false,
     input.postalSource ? JSON.stringify({ ...input.postalSource, owner: postalOwner(input.primalac, input.brojTelefona, input.adresa, sourceId) }) : "",
     "",
   ]];
