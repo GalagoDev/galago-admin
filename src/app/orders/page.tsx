@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PackageCheck } from "lucide-react";
 
 import { OrderListPage } from "@/components/order-list-page";
 import { OrderExportButton } from "@/components/order-export-button";
@@ -81,7 +82,12 @@ export default async function OrdersPage({
         </>
       }
       headerAction={
-        <OrderExportButton key={exportWindow.marker} cycle={exportWindow.marker} label={`Preuzmi Excel: ${exportWindow.startLabel} 08:00 - ${exportWindow.endLabel} 08:00`} />
+        <>
+          <Link href="/orders/express-one" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-sky-300/30 px-3 text-sm text-sky-200 hover:bg-sky-400/10">
+            <PackageCheck size={17}/> Pripremi za Express One
+          </Link>
+          <OrderExportButton key={exportWindow.marker} cycle={exportWindow.marker} label={`Preuzmi Excel: ${exportWindow.startLabel} 08:00 - ${exportWindow.endLabel} 08:00`} />
+        </>
       }
     />
   );

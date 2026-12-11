@@ -144,8 +144,10 @@ async function expectRedirect(run, location) {
   assert.deepEqual(review.props.orders.map((row) => row.sheetRowNumber), [6, 7, 11]);
   assert.equal(review.props.riskView, "export");
   assert.equal(review.props.refreshPath, "/orders?view=export");
-  assert.equal(review.props.headerAction.type.name, "OrderExportButton", "use the guarded client download control, never a prefetched Next Link");
-  assert.match(review.props.headerAction.props.label, /15\/10\/2026 08:00 - 16\/10\/2026 08:00/);
+  const [expressButton, excelButton] = review.props.headerAction.props.children;
+  assert.equal(expressButton.props.href, "/orders/express-one");
+  assert.equal(excelButton.type.name, "OrderExportButton", "use the guarded client download control, never a prefetched Next Link");
+  assert.match(excelButton.props.label, /15\/10\/2026 08:00 - 16\/10\/2026 08:00/);
   assert.equal(Object.values(review.props.riskAssessments).filter((risk) => risk.unresolved).length, 2);
 
   const selected = [rows[2], rows[4]];

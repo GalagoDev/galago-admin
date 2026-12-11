@@ -15,6 +15,7 @@
     "test:order-risk": "node --experimental-strip-types ./scripts/test-order-risk.mjs",
     "test:order-risk-decisions": "node --experimental-strip-types ./scripts/test-order-risk-decisions.mjs",
     "test:order-export-flow": "node ./scripts/test-order-export-flow.cjs",
+    "test:expressone-pilot": "node --experimental-strip-types ./scripts/test-expressone-pilot.mjs",
     "test:sheet-cache": "node ./scripts/test-google-sheet-cache.cjs",
     "test:copied-orders": "node --experimental-strip-types ./scripts/test-copied-orders.mjs",
     "test:statistics": "node --experimental-strip-types ./scripts/test-inventory-statistics.mjs",

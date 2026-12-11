@@ -1,7 +1,8 @@
 "use client";
 
 import { useFormStatus } from "react-dom";
-import { ChevronDown, Link2, LoaderCircle } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, Copy, Link2, LoaderCircle } from "lucide-react";
 import { linkCourierTrackingAction } from "@/app/actions/courier";
 import type { CourierOrderState } from "@/lib/courier-status";
 
@@ -14,6 +15,9 @@ function LinkButton() {
   </button>;
 }
 export function CourierOrderDetails({ state, canLink }: { state: CourierOrderState; canLink: boolean }) {
+  const [copied,setCopied]=useState("");
+  const urls=state.parcels.filter(p=>/^\d{8}$/.test(p.tracking)).map(p=>"https://expressone.ba/bs/track-and-trace?number=001-"+p.tracking).join("\n");
+  const [manual,setManual]=useState(false);
   return <details className="mt-2 min-w-0 text-xs">
     <summary className={`flex cursor-pointer items-center gap-1 ${state.category === "review" || state.category === "partial" ? "text-amber-200" : "text-sky-200"}`}>
       <ChevronDown size={12} className="shrink-0" />{labels[state.category]}
@@ -24,6 +28,11 @@ export function CourierOrderDetails({ state, canLink }: { state: CourierOrderSta
         <a className="text-sky-200 underline underline-offset-2" href={`https://expressone.ba/bs/track-and-trace?number=001-${parcel.tracking}`} target="_blank" rel="noreferrer">{parcel.tracking}</a>
         <p className="mt-1">{labels[parcel.category]} · {parcel.lastStatus}</p>
       </div>)}
+      {urls&&<button type="button" className="inline-flex min-h-9 items-center gap-2 text-sky-200" onClick={async()=>{
+        try { await navigator.clipboard.writeText(urls); setCopied(urls); setManual(false); }
+        catch { setManual(true); }
+      }}><Copy size={14}/><span aria-live="polite">{copied===urls?"Kopirano":state.parcels.length>1?"Kopiraj linkove za kupca":"Kopiraj link za kupca"}</span></button>}
+      {manual&&<textarea aria-label="Linkovi za praćenje" className="w-full text-xs" readOnly value={urls} onFocus={e=>e.target.select()}/>}
       {state.checkedAt ? <p className="text-[10px] text-neutral-500">{new Intl.DateTimeFormat("bs-BA", { timeZone: "Europe/Sarajevo", dateStyle: "short", timeStyle: "short" }).format(state.checkedAt)}</p> : null}
       {canLink ? <form action={linkCourierTrackingAction} className="flex min-w-0 gap-1 pt-1">
         <input type="hidden" name="orderKey" value={state.key} />
