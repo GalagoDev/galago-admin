@@ -9,6 +9,8 @@ import { exportPlan, exportSelectionKey, finishExport } from "@/lib/order-export
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { runPostalBatch } from "@/lib/auto-postal-batch";
 import { pendingPostal } from "@/lib/postal-automation";
+import { deliveryDirectory } from "@/lib/postal-directory";
+import { courierStreet, deliveryProblem } from "@/lib/postal-validation";
 import { isUsableOrderPhone, normalizeOrderPhone } from "@/lib/order-phone";
 
 export const runtime = "nodejs";
@@ -38,7 +40,7 @@ function toNumberOrOriginal(value: string) {
 function toExportRow(order: SheetOrderRow) {
   return [
     order.primalac,
-    order.adresa,
+    courierStreet(order),
     toNumberOrOriginal(order.grad),
     normalizeOrderPhone(order.brojTelefona),
     toNumberOrOriginal(order.otkupnina),
@@ -66,7 +68,7 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
     getReturnedSheetRows({ fresh: true }),
   ]);
   const plan = exportPlan(rows, window, !retry);
-  const orders = retry ? plan.pending.filter(row => retry.has(exportSelectionKey(row))) : plan.cycle;
+  const orders = retry ? plan.pending.filter(row => retry.has(exportSelectionKey(row))) : [...plan.cycle, ...plan.carried];
   if (retry && (orders.length !== retry.size || new Set(orders.map(exportSelectionKey)).size !== retry.size)) {
     return exportError(request, "Lista zadržanih narudžbi se promijenila. Dopuna nije izvezena.", 422);
   }
@@ -75,7 +77,9 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
     return exportError(request, `Nema aktivnih narudžbi za ciklus ${window.startLabel} 08:00 - ${window.endLabel} 08:00.`, 404);
   }
 
-  const invalidPhones = orders.filter(order => !isUsableOrderPhone(order.brojTelefona));
+  const places = await deliveryDirectory().catch(() => null);
+  if (!places) return exportError(request,"Imenik Express One je privremeno nedostupan. Narudžbe su sačuvane za ponovnu provjeru.",503);
+  const invalidPhones = orders.filter(order => !isUsableOrderPhone(order.brojTelefona) && !plan.carried.includes(order));
   if (invalidPhones.length) {
     const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
     return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
@@ -102,16 +106,18 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
 
   const ready: SheetOrderRow[] = [];
   const held = [];
+  const risks = assessOrderRisks(orders, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts(), undefined, plan.carried);
   for (const row of orders) {
-    const { reason } = sheetPostalReview(row);
-    if (reason || pendingPostal(row)) {
+    const reason = deliveryProblem(row, places);
+    if (reason || pendingPostal(row) || !isUsableOrderPhone(row.brojTelefona) ||
+        (plan.carried.includes(row) && risks[row.sheetRowNumber]?.unresolved)) {
       held.push({ key: exportSelectionKey(row), name: row.primalac, row: row.sheetRowNumber });
     } else ready.push(row);
   }
   if (!ready.length) return exportError(request,
     `Nijedna adresa još nije potvrđena. Nisu izvezeni: ${held.map(o => o.name).join(", ")}.`, 422);
 
-  const unresolvedRisks = unresolvedOrderRisks(assessOrderRisks(ready, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts()));
+  const unresolvedRisks = unresolvedOrderRisks(risks).filter(risk => ready.some(row=>row.sheetRowNumber === risk.sheetRowNumber));
   if (unresolvedRisks.length > 0) {
     return request.headers.get("Accept")?.includes("application/json")
       ? Response.json({ redirect: REVIEW_PATH }, { status: 409, headers: RESPONSE_HEADERS })
@@ -143,13 +149,17 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
     type: "buffer",
     compression: true,
   });
+  const carried = ready.filter(row => plan.carried.includes(row));
+  const last = ready.filter(row => !plan.carried.includes(row)).at(-1) || ready.at(-1)!;
+  if (request.signal.aborted) throw new Error("Download interrupted");
   await markLastExportedOrder(
-    ready.at(-1)!.sheetRowNumber,
+    last.sheetRowNumber,
     retry ? `supplement:${window.marker}` : window.marker,
     (retry ? `${[...new Set(ready.map(row => row.dateLabel))].join(", ")} (dopuna)`
-      : `${window.startLabel} 08:00 - ${window.endLabel} 08:00`) +
+      : `${window.startLabel} 08:00 - ${window.endLabel} 08:00` + (carried.length ? ` (ranije zadržano: ${carried.length})` : "")) +
       (held.length ? ` (izvezeno ${ready.length} od ${orders.length})` : ""),
   );
+  if (request.signal.aborted) throw new Error("Download interrupted");
   finishExport(ready, window, !!retry);
 
   const filenameDate = window.endLabel.split("/").reverse().join("-");

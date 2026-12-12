@@ -1,5 +1,5 @@
 import { codesForDeliveryPlace, isDirectoryZip, normalizeBosnianText } from "./bih-postal.ts";
-import { defaultDeliveryZip, printedSettlement, settlementZip } from "./postal-routing.ts";
+import { defaultDeliveryZip, pairedSettlement, printedSettlement, settlementZip, singleSettlementZip } from "./postal-routing.ts";
 
 export type PostalSource = { city: string; zip: string; uncertain?: boolean; conflict?: boolean; inline?: boolean };
 export type SavedPostalSource = PostalSource & { owner: string };
@@ -10,7 +10,7 @@ export function readPostalSource(value: string, name: string, phone: string, add
   try {
     const src: SavedPostalSource = JSON.parse(value);
     if (typeof src?.city !== "string" || typeof src?.zip !== "string") return null;
-    if (src.owner === postalOwner(name, phone, address, sourceId)) return src;
+    if (src.owner === postalOwner(name, phone, address, sourceId)) return resolvePair(src, address);
     // The only supported address edit without a new source is filling an
     // originally blank Telegram street for the exact same recipient and ID.
     if (sourceId.startsWith("telegram:") && src.owner === postalOwner(name, phone, "", sourceId)
@@ -18,6 +18,13 @@ export function readPostalSource(value: string, name: string, phone: string, add
         && codesForDeliveryPlace(src.city).includes(src.zip)) return src;
     return null;
   } catch { return null; }
+}
+
+function resolvePair(source: PostalSource, address: string): PostalSource {
+  const village = pairedSettlement(source.city, source.zip);
+  if (!village || !codesForDeliveryPlace(village).includes(source.zip) ||
+      !(" " + normalizeBosnianText(address) + " ").includes(" " + village + " ")) return source;
+  return { ...source, city: village, conflict: false, uncertain: false };
 }
 
 // Only accept a place written in an address field/segment, not a word inside a street or article.
@@ -61,10 +68,11 @@ export function deliveryCode(city: string, zip: string, address = "") {
 }
 
 export function intakeZip(source: PostalSource, address = "") {
+  source = resolvePair(source, address);
   if (source.conflict || source.city.includes("/") || source.zip.includes("/")) return "";
   const printed = deliveryCode(source.city, source.zip, address);
   const village = printedSettlement(source.city, printed);
-  const routed = settlementZip(address, source.city, printed) || village;
+  const routed = settlementZip(address, source.city, printed) || village || singleSettlementZip(source.city);
   const city = normalizeBosnianText(source.city);
   if (source.uncertain && !routed && (!source.inline || !address.trim() || !city ||
       (" " + normalizeBosnianText(address) + " ").includes(" " + city + " "))) return "";
@@ -79,7 +87,8 @@ export function intakeZip(source: PostalSource, address = "") {
 
 export function inspectPostal(zip: string, source: PostalSource | null, address = "") {
   const candidates = source ? codesForDeliveryPlace(source.city) : [];
-  const routed = source?.city ? settlementZip(address, source.city, source.zip) || printedSettlement(source.city,source.zip) : "";
+  const routed = source?.city ? settlementZip(address, source.city, source.zip) || printedSettlement(source.city,source.zip)
+    || singleSettlementZip(source.city) : "";
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   let reason = "";
   if (source?.uncertain || source?.conflict) reason = "Izvorni podaci o mjestu ili ZIP-u nisu jednoznačni.";

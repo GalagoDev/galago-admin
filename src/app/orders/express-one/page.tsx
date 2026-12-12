@@ -9,9 +9,10 @@ import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { isUsableOrderPhone } from "@/lib/order-phone";
 import { pendingPostal } from "@/lib/postal-automation";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
-import { carrierDirectory,deliveryPlace,pilotOrders,pilotRecord } from "@/lib/expressone-pilot";
-import { pilotDir,pilotKey } from "@/lib/expressone-pilot-storage";
-import { lookupPlaceByPostalCode } from "@/lib/bih-postal";
+import { pilotOrders,pilotRecord } from "@/lib/expressone-pilot";
+import { pilotDir } from "@/lib/expressone-pilot-storage";
+import { deliveryDirectory } from "@/lib/postal-directory";
+import { confirmedOffice,deliveryProblem } from "@/lib/postal-validation";
 import { testPilot } from "./actions";
 
 export const dynamic="force-dynamic";
@@ -20,17 +21,17 @@ const money=new Intl.NumberFormat("bs-BA",{minimumFractionDigits:2,maximumFracti
 export default async function ExpressOnePage({searchParams}:{searchParams:Promise<{error?:string}>}) {
   const period=getOperationalExportWindow();
   const preview=await Promise.all([getOrdersSheetRows({fresh:true}),getReturnedSheetRows({fresh:true}),
-    Promise.resolve().then(()=>carrierDirectory(pilotKey())).catch(()=>null)]).then(([rows,returns,places])=>{
-    const orders=exportPlan(rows,period).cycle;
-    const risks=assessOrderRisks(orders,rows,returns,new Date(),getExpressOneReturnRiskContacts(),orderHistoryReader(rows));
+    deliveryDirectory().catch(()=>null)]).then(([rows,returns,places])=>{
+    const plan=exportPlan(rows,period);
+    const orders=[...plan.cycle,...plan.carried];
+    const risks=assessOrderRisks(orders,rows,returns,new Date(),getExpressOneReturnRiskContacts(),orderHistoryReader(rows),plan.carried);
     return orders.map(r=>{
       const count=Number(r.brojPaketa.replace(",",".")),cod=Number(r.otkupnina.replace(",","."));
       const postal=sheetPostalReview(r);
-      const place=places && [postal.source?.city,lookupPlaceByPostalCode(r.grad)].filter(Boolean)
-        .map(city=>deliveryPlace(places,city!,r.grad)).find(Boolean);
-      const problems=[!r.primalac.trim()&&"Nedostaje primalac",!r.adresa.trim()&&"Nedostaje adresa",
-        !isUsableOrderPhone(r.brojTelefona)&&"Telefon", (postal.reason||pendingPostal(r))?"Provjera ZIP-a":
-          !places?"Imenik kurira nedostupan":!place?"ZIP nije potvrđen kod kurira":"",
+      const place=places && confirmedOffice(places,r.grad,postal.source?.city);
+      const problems=[!r.primalac.trim()&&"Nedostaje primalac",
+        !isUsableOrderPhone(r.brojTelefona)&&"Telefon", !places?"Imenik kurira nedostupan":
+          deliveryProblem(r,places) || (pendingPostal(r)?"Provjera ZIP-a":""),
         risks[r.sheetRowNumber]?.unresolved&&"Provjera kupca",(!Number.isSafeInteger(count)||count<1)&&"Broj paketa",
         (!r.otkupnina.trim()||!Number.isFinite(cod)||cod<0)&&"Otkupnina"];
       return {row:r.sheetRowNumber,name:r.primalac,place:place?`${place.zip} · ${place.name}`:"",count,cod,problem:problems.filter(Boolean).join(" · ")};

@@ -116,6 +116,7 @@ export function assessOrderRisks(
   now = new Date(),
   carrierReturns: CarrierReturnContact[] = [],
   readHistoryOutcome?: (order: SheetOrderRow) => RiskOutcome,
+  carried: SheetOrderRow[] = [],
 ) {
   const nowTime = now.getTime();
   const result: Record<number, OrderRiskAssessment> = {};
@@ -150,6 +151,13 @@ export function assessOrderRisks(
     const carrierReturnCount = new Set(carrierMatches.map((candidate) => candidate.tracking)).size;
 
     const reasons: string[] = [];
+    // A held shipment may already have been entered again under a new ID.
+    const replacement = carried.includes(current) && allOrders.find(candidate =>
+      candidate.sheetRowNumber !== current.sheetRowNumber && isEarlier(current,candidate) &&
+      !isExcluded(candidate) && matchIdentity(current,candidate).phone &&
+      candidate.artikal.trim().toLowerCase() === current.artikal.trim().toLowerCase() &&
+      Number(candidate.otkupnina.replace(",",".")) === Number(current.otkupnina.replace(",",".")));
+    if (replacement) reasons.push(`Novija narudžba za isti telefon, artikal i iznos: ${replacement.dateLabel} (red ${replacement.sheetRowNumber}).`);
     if (activePhoneMatches.length > 0) reasons.push("Isti telefon već ima aktivnu pošiljku.");
     if (recentPhoneMatches.length > 0) {
       const latest = recentPhoneMatches[0]?.candidate;
@@ -167,7 +175,7 @@ export function assessOrderRisks(
       reasons.push("Express One email bilježi povrat za ovog kupca; povezivanje narudžbe čeka provjeru.");
     }
 
-    const hasCriticalRisk = activePhoneMatches.length > 0
+    const hasCriticalRisk = !!replacement || activePhoneMatches.length > 0
       || recentPhoneMatches.length > 0
       || historicalReturns.length > 0
       || returnSheetMatches.length > 0

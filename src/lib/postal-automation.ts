@@ -1,8 +1,10 @@
 import { BIH_POSTAL_CODES, codesForDeliveryPlace, isDirectoryZip, lookupPlaceByPostalCode, normalizeBosnianText as norm } from "./bih-postal.ts";
-import { defaultDeliveryZip, printedSettlement, settlementZip } from "./postal-routing.ts";
+import { defaultDeliveryZip, printedSettlement, settlementZip, singleSettlementZip } from "./postal-routing.ts";
 import { deliveryCode, intakeZip, postalOwner, type PostalSource } from "./order-postal.ts";
 import { postalStamp, sheetPostalReview } from "./sheet-postal-review.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
+import type { Place } from "./expressone-pilot.ts";
+import { confirmedOffice } from "./postal-validation.ts";
 
 export type PostalHint = { city: string; quote: string };
 export type PostalUpdate = { before: string; previousReview: string; number: number; zip: string; evidence: string; review: string };
@@ -18,7 +20,7 @@ export function pendingPostal(row: SheetOrderRow) {
   if (!c.reason) return false;
   if (c.automated !== "check" || c.assessedVersion !== "zip3") return true;
   // Revisit old holds once, including rows with no routing match under the previous rules.
-  return !row.postalReview?.endsWith(":review4");
+  return !row.postalReview?.endsWith(":review5");
 }
 
 // Accept a model's spelling repair only when one directory name is exactly one edit away.
@@ -50,7 +52,7 @@ function addressPlace(address: string, hint?: PostalHint) {
   return { city: cities.length === 1 ? cities[0] : "", conflict: cities.length > 1 };
 }
 
-export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefined, deliveredZips: Set<string>, hint?: PostalHint): PostalUpdate {
+export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefined, deliveredZips: Set<string>, hint?: PostalHint, places?: Place[]): PostalUpdate {
   const previous = sheetPostalReview(row);
   const source = previous.source || recovered;
   const evidence = !previous.source && recovered ? JSON.stringify({ ...recovered, owner: postalOwner(row.primalac,row.brojTelefona,row.adresa,row.sourceId) }) : row.postalEvidence || "";
@@ -60,15 +62,20 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const city = written ? namedPlace(written, hint) : street.city ||
     (!row.grad && /^brace zaimovic (?:\d+[a-z]? )?puracic$/.test(norm(row.adresa)) ? "Puračić" : "");
   const candidates = codesForDeliveryPlace(city);
-  const printed = deliveryCode(city, source?.zip || "", row.adresa);
+  let printed = deliveryCode(city, source?.zip || "", row.adresa);
   const history = deliveredZips.size === 1 ? [...deliveredZips][0] : "";
   let zip = row.grad;
   let status = "check";
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
   const municipality = city || written || (!source && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
   const village = printedSettlement(written,printed);
-  const routed = (municipality ? settlementZip(row.adresa,municipality,printed) : "") || village;
+  const routed = (municipality ? settlementZip(row.adresa,municipality,printed) : "") || village || singleSettlementZip(written);
   if (routed && !candidates.includes(routed)) candidates.push(routed);
+  // Discard a mistyped source ZIP only if it isn't a competing office
+  // and the named locality has one corroborated destination.
+  if (places && printed && /^\d{4,6}$/.test(printed) && !candidates.includes(printed)
+      && !isDirectoryZip(printed) && !places.some(p => p.zip === printed)
+      && candidates.length === 1 && confirmedOffice(places, candidates[0], city)) printed = "";
   const historyConflict = deliveredZips.size > 1 || (history && candidates.length && !candidates.includes(history));
   const addressConflict = written && street.city && candidates.length && !codesForDeliveryPlace(street.city).some(c => candidates.includes(c));
   const confirmedPair = routed && !printed && !written.includes("/") && (!row.grad || row.grad === routed);
@@ -92,10 +99,14 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
         !(hint.quote && hint.city && codesForDeliveryPlace(hint.city).length && !codesForDeliveryPlace(hint.city).includes(zip) &&
           (" " + norm(row.adresa) + " ").includes(" " + norm(hint.quote) + " "))) status = "kept";
   }
+  if (places && !confirmedOffice(places, zip, city)) {
+    status = "check";
+    zip = row.grad;
+  }
   const after = { ...row, grad: zip, postalEvidence: evidence };
   return { before: previous.stamp, previousReview: row.postalReview || "", number: row.sheetRowNumber, zip, evidence,
     review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) :
-      status === "check" ? ":review4" : "") };
+      status === "check" ? ":review5" : "") };
 }
 
 export function deliveredAddressIndex(rows: SheetOrderRow[]) {

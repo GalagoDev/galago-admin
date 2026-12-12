@@ -2,6 +2,26 @@ import { codesForDeliveryPlace, isDirectoryZip, lookupPlaceByPostalCode, normali
 import routing from "./bih-settlement-routing.json" with { type: "json" };
 
 const settlements: Record<string,string[][]> = routing;
+
+// A settlement can be the only locality the customer supplies. Never pick
+// one of several offices, or treat a street fragment as the locality.
+export function singleSettlementZip(city: string) {
+  const key = norm(city);
+  if (!key || /[\d/]/.test(city) || codesForDeliveryPlace(city).length || !Object.hasOwn(settlements, key)) return "";
+  const offices = new Set(settlements[key].map(([zip]) => zip));
+  const [zip] = offices;
+  return offices.size === 1 && isDirectoryZip(zip) ? zip : "";
+}
+
+// Both a village and its municipality are often transcribed on separate
+// lines. Only collapse that pair if the printed ZIP agrees independently.
+export function pairedSettlement(city: string, zip: string) {
+  const parts = city.split("/").map(norm);
+  if (parts.length !== 2 || !/^\d{5}$/.test(zip) || !isDirectoryZip(zip)) return "";
+  const matches = parts.filter((village, i) => village && village !== parts[1-i] &&
+    Object.hasOwn(settlements, village) && settlements[village].some(([z, town]) => z === zip && town === parts[1-i]));
+  return matches.length === 1 ? matches[0] : "";
+}
 // Verified against the printed name in the BH Post handbook, p. 214: the PDF text layer reads VIKIDI.
 const printedPlaceKeys: Record<string, string> = { vikici: "vikidi", kosjerovo: "kosijerovo" };
 

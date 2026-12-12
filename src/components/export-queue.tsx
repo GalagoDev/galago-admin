@@ -7,8 +7,11 @@ import { exportSelectionKey } from "@/lib/order-exports";
 import { isUsableOrderPhone } from "@/lib/order-phone";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { pendingPostal } from "@/lib/postal-automation";
+import type { Place } from "@/lib/expressone-pilot";
+import { deliveryProblem } from "@/lib/postal-validation";
 
-export function ExportQueue({ pending, cancelled, risks, exportReview }: {
+export function ExportQueue({ pending, cancelled, risks, exportReview, places }: {
+  places: Place[] | null;
   pending: SheetOrderRow[];
   cancelled: SheetOrderRow[];
   risks: Record<number, OrderRiskAssessment>;
@@ -21,8 +24,8 @@ export function ExportQueue({ pending, cancelled, risks, exportReview }: {
     const risk = risks[row.sheetRowNumber];
     const phone = isUsableOrderPhone(row.brojTelefona);
     const reason = !phone ? "Nepotpun telefon" : risk?.unresolved ? "Provjeri kupca" :
-      check.reason || (pendingPostal(row) ? "Provjera ZIP-a" : "");
-    return { row, risk, reason, city: check.source?.city, retry: phone && !risk?.unresolved && !check.missingStreet };
+      !places ? "Čeka imenik kurira" : deliveryProblem(row,places) || (pendingPostal(row) ? "Provjera ZIP-a" : "");
+    return { row, risk, reason, city: check.source?.city, retry: phone && !risk?.unresolved && !check.missingStreet && !!row.adresa.trim() };
   });
   const keys = items.filter(item => item.retry).map(item => exportSelectionKey(item.row));
   return <section id="export-queue" className="mt-5 scroll-mt-24 border-y border-white/10 text-sm">
@@ -32,7 +35,7 @@ export function ExportQueue({ pending, cancelled, risks, exportReview }: {
           <h2 className="flex items-center gap-2 font-semibold text-amber-200">
             <AlertTriangle size={17}/> Neizvezene narudžbe ({items.length})
           </h2>
-          <p className="mt-1 text-xs text-neutral-400">Spremno za dopunu: {items.filter(item => !item.reason).length}</p>
+          <p className="mt-1 text-xs text-neutral-400">Spremno za sljedeći Excel: {items.filter(item => !item.reason).length}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <OrderExportButton keys={keys} label="Ponovo provjeri i izvezi samo neizvezene narudžbe"/>

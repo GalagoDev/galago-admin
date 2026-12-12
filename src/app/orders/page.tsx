@@ -3,7 +3,9 @@ import { PackageCheck } from "lucide-react";
 
 import { OrderListPage } from "@/components/order-list-page";
 import { OrderExportButton } from "@/components/order-export-button";
-import { getOrdersSheetRows, getReturnedSheetRows, isActiveOrderRow } from "@/lib/google-sheets";
+import { getOrdersSheetRows, getReturnedSheetRows } from "@/lib/google-sheets";
+import { deliveryDirectory } from "@/lib/postal-directory";
+import { deliveryProblem } from "@/lib/postal-validation";
 import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { orderHistoryReader } from "@/lib/order-risk-history";
@@ -26,9 +28,10 @@ export default async function OrdersPage({
 }) {
   const params = await searchParams;
   const exportReview = params.view === "export";
-  const [rows, returnedRows] = await Promise.all([
+  const [rows, returnedRows, places] = await Promise.all([
     getOrdersSheetRows({ fresh: Boolean(params.refresh) }).catch(() => null),
     getReturnedSheetRows({ fresh: Boolean(params.refresh) }).catch(() => []),
+    deliveryDirectory().catch(() => null),
   ]);
   if (!rows) return <main role="alert" className="p-8 lg:pl-72">Nije moguće učitati narudžbe i neizvezene pošiljke. <Link className="underline" href="/orders?refresh=1">Pokušaj ponovo</Link></main>;
   const latestDate = getLatestSheetDateLabel(rows);
@@ -36,18 +39,18 @@ export default async function OrdersPage({
   const plan = exportPlan(rows, exportWindow);
   const queued = new Set(plan.pending.map(row => row.sheetRowNumber));
   const orders = exportReview
-    ? plan.cycle
+    ? [...plan.cycle, ...plan.carried]
     : latestDate ? rows.filter((row) => row.dateLabel === latestDate) : [];
   const contacts = getExpressOneReturnRiskContacts(true);
   const history = orderHistoryReader(rows);
-  const riskAssessments = assessOrderRisks(orders, rows, returnedRows, new Date(), contacts, history);
+  const riskAssessments = assessOrderRisks(orders, rows, returnedRows, new Date(), contacts, history, plan.carried);
   const shown = new Set(orders.map(row => row.sheetRowNumber));
-  const extraRisks = assessOrderRisks(plan.pending.filter(r => !shown.has(r.sheetRowNumber)), rows, returnedRows, new Date(), contacts, history);
+  const extraRisks = assessOrderRisks(plan.pending.filter(r => !shown.has(r.sheetRowNumber)), rows, returnedRows, new Date(), contacts, history, plan.carried);
   const pendingRows = new Set(unresolvedOrderRisks(riskAssessments).map((risk) => risk.sheetRowNumber));
   const pendingNames = orders.filter((order) => pendingRows.has(order.sheetRowNumber)).slice(0, 8).map((order) => order.primalac).join(", ");
-  const postalChecks = orders.filter(isActiveOrderRow).map(row => ({ row, check: sheetPostalReview(row) }));
-  const postalIssues = postalChecks.filter(x => !queued.has(x.row.sheetRowNumber) && x.check.reason &&
-    (x.check.missingStreet || (x.check.automated === "check" && x.check.assessedVersion === "zip3")));
+  const postalChecks = plan.reviewable.filter(row=>shown.has(row.sheetRowNumber) || queued.has(row.sheetRowNumber))
+    .map(row => ({ row, check: sheetPostalReview(row), problem: places ? deliveryProblem(row,places) : "" }));
+  const postalIssues = postalChecks.filter(x => !queued.has(x.row.sheetRowNumber) && x.problem && !needsPostalBatch(x.row));
   const pendingPostal = postalChecks.filter(x => needsPostalBatch(x.row));
   const notice = params.error
     ? { tone: "error", text: params.error === "invalid-risk-decision" ? "Nevažeći odabir narudžbe." : "Odluka nije sačuvana. Osvježite listu i pokušajte ponovo." }
@@ -85,11 +88,11 @@ export default async function OrdersPage({
               {notice.text}
             </div>
           ) : null}
-          <ExportQueue pending={plan.pending} cancelled={plan.cancelled} risks={{...riskAssessments, ...extraRisks}} exportReview={exportReview}/>
+          <ExportQueue places={places} pending={plan.pending} cancelled={plan.cancelled} risks={{...riskAssessments, ...extraRisks}} exportReview={exportReview}/>
           {pendingPostal.length || postalIssues.length ? <section id="postal-review" className="mt-5 border-y border-white/10 py-3">
             {pendingPostal.length ? <AutoPostalProgress batchKey={pendingPostal.map(x=>x.check.stamp).join(":")} count={pendingPostal.length} exportCycle={exportReview}/> : null}
             {postalIssues.length ? <details className="text-sm text-amber-200"><summary className="cursor-pointer">Adresa nije razriješena za izvoz: {postalIssues.length}</summary>
-              {postalIssues.map(({row,check}) => <p key={row.sheetRowNumber}>{row.primalac}: {check.reason}</p>)}
+              {postalIssues.map(({row,problem}) => <p key={row.sheetRowNumber}>{row.primalac}: {problem}</p>)}
             </details> : null}
           </section> : null}
         </>

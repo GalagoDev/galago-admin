@@ -73,6 +73,58 @@ officialEntries.push({ place: "Prozor-Rama", normalized: "prozor rama", postalCo
 // Standard delivery offices in Express One BA's /places directory.
 officialEntries.push({ place: "Hrasnica", normalized: "hrasnica", postalCode: "71212" });
 officialEntries.push({ place: "Laminci", normalized: "laminci", postalCode: "78407" });
+officialEntries.push({ place: "Orahova", normalized: "orahova", postalCode: "78406" });
+// Express One BA standard offices (2026-12-12) also confirmed by all
+// matching listings in the BH Post settlement routing table.
+const confirmedOffices = [
+  ["Donje Mostre", "71305"],
+  ["Vareš Majdan", "71333"],
+  ["Kaljina", "71355"],
+  ["Zupča", "71373"],
+  ["Mravinjac", "73206"],
+  ["Stjenice", "73223"],
+  ["Prelovo", "73245"],
+  ["Ustikolina", "73250"],
+  ["Zaborak", "73287"],
+  ["Glavatičevo", "88406"],
+  ["Brestovo", "74210"],
+  ["Goleši", "78203"],
+  ["Imljani", "78234"],
+  ["Vrbaska", "78408"],
+  ["Gornji Strpci", "78439"],
+  ["Kulaši", "78443"],
+  ["Kifino Selo", "88283"],
+  ["Gabela", "88306"],
+  ["Uzdol", "88444"],
+  ["Divin", "89233"],
+  ["Zeljezno Polje", "72236"],
+  ["Prnjavor Mali", "74214"],
+  ["Globarica", "74258"],
+  ["Tešanjka", "74266"],
+  ["Mala Sočanica", "74418"],
+  ["Vinska", "74455"],
+  ["Garevac", "74484"],
+  ["Kornica", "76236"],
+  ["Prud", "76292"],
+  ["Puhovac", "72207"],
+  ["Stranjani", "72209"],
+  ["Nemila", "72212"],
+  ["Brnjić", "72243"],
+  ["Kraljeva Sutjeska", "72244"],
+  ["Bilješevo", "72248"],
+  ["Lopare", "75240"],
+  ["Brka", "76206"],
+  ["Vinac", "70202"],
+  ["Torlakovac", "70224"],
+  ["Oborci", "70225"],
+  ["Vesela", "70234"],
+  ["Drvetine", "70237"],
+  ["Listani", "80204"],
+  ["Kongora", "80244"],
+];
+for (const [place, postalCode] of confirmedOffices) {
+  officialEntries.push({ place, normalized: normalizeBosnianText(place), postalCode });
+}
 
 const primaryPlaceLabels = new Map<string, string>();
 const postalCodes: Record<string, string> = {};

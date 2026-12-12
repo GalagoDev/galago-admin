@@ -1,0 +1,34 @@
+import { lookupPlaceByPostalCode, normalizeBosnianText as norm } from "./bih-postal.ts";
+import type { Place } from "./expressone-pilot.ts";
+import type { SheetOrderRow } from "./google-sheets.ts";
+import { sheetPostalReview } from "./sheet-postal-review.ts";
+import { singleSettlementZip } from "./postal-routing.ts";
+
+function canonical(value: string) {
+  return norm(value).replace(/^i sarajevo$/, "istocno sarajevo")
+    .replace(/^v bukovica$/, "velika bukovica").replace(/^g lamovita$/, "gornja lamovita")
+    .replace(/dj/g,"d").replace(/ (?:kod )?(?:doboja|tuzle|tuzla|banja luka|doboj|kod prozora)$/, "");
+}
+
+// A valid five-digit number by itself is not a match. The office or the
+// specific routed locality must correspond to this code at the carrier.
+export function confirmedOffice(places: Place[], zip: string, city = "") {
+  const names = [lookupPlaceByPostalCode(zip), city].filter(Boolean).map(v => canonical(v!));
+  return places.find(p => p.zip === zip && names.includes(canonical(p.name)));
+}
+
+export function deliveryProblem(row: SheetOrderRow, places: Place[]) {
+  const check = sheetPostalReview(row);
+  if (!row.adresa.trim() || check.missingStreet) return "Nedostaje adresa dostave.";
+  if (check.reason) return check.reason;
+  if (!confirmedOffice(places, row.grad, check.source?.city)) return "ZIP i mjesto se ne slažu s imenikom Express One.";
+  return "";
+}
+
+export function courierStreet(row: SheetOrderRow) {
+  const city = sheetPostalReview(row).source?.city;
+  if (city && singleSettlementZip(city) === row.grad && !(" " + norm(row.adresa) + " ").includes(" " + norm(city) + " ")) {
+    return city + " " + row.adresa;
+  }
+  return row.adresa;
+}

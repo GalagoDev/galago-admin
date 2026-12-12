@@ -35,6 +35,7 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
   const linked = new Set((db.prepare(`SELECT DISTINCT order_key FROM courier_order_links
     JOIN courier_order_parcels USING(order_key) WHERE suppressed=0`).all() as {order_key: string}[]).map(r => r.order_key));
   const cycle: SheetOrderRow[] = [], pending: SheetOrderRow[] = [], cancelled: SheetOrderRow[] = [];
+  const carried: SheetOrderRow[] = [], reviewable: SheetOrderRow[] = [];
   const remember: string[] = [];
   const currentDay = parseSheetDateLabel(window.endLabel);
   for (const row of rows) {
@@ -43,18 +44,20 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
     const record = records.get(identity(row));
     const missed = day > 0 && day < currentDay && !current &&
       (day >= firstTrackedDay || row.postalReview?.startsWith("zip3:check:"));
-    if (!current && !record && !missed) continue;
+    if (!current && !record && !missed && day < currentDay) continue;
     if (row.appStatus.startsWith("cancelled:")) {
       if (record?.state === "pending") cancelled.push(row);
       continue;
     }
     if (!isActiveOrderRow(row) || linked.has(courierOrderKey(row)) || linked.has(legacyCourierOrderKey(row))) continue;
+    if (!record || record.state === "pending") reviewable.push(row);
     // A repeat download of today's full file stays possible, but a separate
     // supplement (even from the same morning) must not reappear in it.
     if (current && (!record || record.state === "pending" ||
       (record.state === "excel" && record.cycle === window.marker))) cycle.push(row);
     if (record?.state === "pending" || (!record && (missed || (attempting && current)))) {
       pending.push(row);
+      if (!current && day && day < currentDay) carried.push(row);
       if (!record) remember.push(identity(row));
     }
   }
@@ -62,7 +65,7 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
     const insert = db.prepare("INSERT OR IGNORE INTO order_exports (order_key,state,cycle) VALUES (?,'pending',?)");
     db.transaction(() => { for (const key of remember) insert.run(key, window.marker); })();
   }
-  return { cycle, pending, cancelled };
+  return { cycle, pending, cancelled, carried, reviewable };
 }
 
 // Commit only after the workbook and Sheets marker succeed. A stale parallel

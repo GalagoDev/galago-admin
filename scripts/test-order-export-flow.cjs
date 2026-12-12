@@ -69,7 +69,12 @@ async function persist(references, decision) {
 const originalLoad = Module._load;
 let aiCalls = 0;
 let aiOffline = false;
+const places = [
+  ["Sarajevo","71000"],["Livno","80101"],["Doborovci","75328"],["Orahova","78406"],
+  ["Laminci","78407"],["Sapna","75411"],["Hrasnica","71212"],["Ilidža","71210"],
+].map(([name,zip])=>({name,zip}));
 Module._load = function (request, parent, isMain) {
+  if (request === "@/lib/postal-directory") return { deliveryDirectory: async () => places };
   if (request === "openai") return class { chat = {completions:{create:async input=>{
     aiCalls++;
     if (aiOffline) throw new Error("Test service unavailable");
@@ -319,6 +324,49 @@ async function expectRedirect(run, location) {
   const {linkCourierOrder} = require("../src/lib/courier-tracking-store.ts");
   linkCourierOrder(missed,["12345678"],"manual");
   assert.deepEqual(exportPlan(rows,window).pending,[],"a linked parcel cannot be sent again");
+  const carried = order(46,"Earlier Unsent","061789333","14/12/2026","2026-12-13T12:00:00Z");
+  const daily = order(47,"Today Buyer","061789344","15/12/2026","2026-12-14T12:00:00Z");
+  rows.push(carried,daily);
+  const replacement = order(48,"Already Shipped","061789333","15/12/2026","2026-12-14T11:00:00Z");
+  replacement.deliveredChecked = true;
+  rows.push(replacement);
+  const duplicateReport = await (await report()).json();
+  assert.deepEqual(duplicateReport.held.map(h=>h.name),["Earlier Unsent"]);
+  assert.deepEqual(recipients(Buffer.from(duplicateReport.workbook,"base64")),["Today Buyer"]);
+  rows.pop();
+  assert.deepEqual(recipients(Buffer.from(await (await report()).arrayBuffer())),["Today Buyer","Earlier Unsent"]);
+  Object.assign(window,workday.getOperationalExportWindow(new Date("2026-12-16T08:30:00Z")));
+  assert.deepEqual(exportPlan(rows,window).carried,[],"do not re-send recovered orders tomorrow");
+  const { runPostalSweep } = require("../src/lib/postal-worker.ts");
+  const { deliveryProblem,courierStreet } = require("../src/lib/postal-validation.ts");
+  const sweep = Array.from({length:52},(_,i)=>{
+    const t = order(200+i,"Test Location "+i,"061789333","16/12/2026","2026-12-15T12:00:00Z");
+    const [city,zip,adresa,conflict] = [
+      ["Doborovci / Gracanica","75328","Doborovci Test bb",true],
+      ["Gašnica","","25",false],
+      ["Gradiška","78411","Brezik Laminci 3",false],
+      ["Sapna","99999","Primjer 10",false],
+    ][i%4];
+    const target = {...t,adresa,grad:i%4===2?"78411":""};
+    target.postalEvidence=JSON.stringify({city,zip,conflict,uncertain:conflict,
+      owner:postalOwner(target.primalac,target.brojTelefona,adresa,target.sourceId)});
+    target.postalReview="zip3:check:"+postalStamp(target)+":review4";
+    return target;
+  });
+  rows.push(...sweep);
+  const clock = new Date("2026-12-16T06:00:00Z");
+  const aiBefore = aiCalls;
+  await Promise.all([runPostalSweep(clock),runPostalSweep(clock)]);
+  assert.equal(aiCalls,aiBefore,"clear cases do not need AI");
+  for (const [i,r] of sweep.entries()) {
+    assert.equal(r.grad,["75328","78406","78407","75411"][i%4],i.toString());
+    assert.equal(deliveryProblem(r,places),"");
+    assert.ok(deliveryProblem(r,[{name:"Unrelated",zip:r.grad}]));
+  }
+  assert.equal(courierStreet(sweep[1]),"Gašnica 25");
+  assert.ok(deliveryProblem({...sweep[1],adresa:""},places));
+  assert.ok(getDb().prepare("SELECT last_ok FROM postal_sync").get().last_ok);
+  resetLedger();
   rows.splice(0,rows.length,...saved);
   Object.assign(window,oldWindow);
   const {runPostalBatch} = require("../src/lib/auto-postal-batch.ts");
@@ -382,6 +430,7 @@ async function expectRedirect(run, location) {
   assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},new Set(),{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
   assert.equal(planPostal(base,{city:"Gorazdee",zip:""},new Set(),{city:"Goražde",quote:"Gorazdee"}).review.split(":")[1],"check");
   assert.equal(planPostal(base,{city:"Tuzla",zip:"71000"},new Set()).review.split(":")[1],"check");
+  assert.match(planPostal(base,{city:"Sarajevo",zip:"99999"},new Set(),undefined,places).review,/^zip3:check:/);
   assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,new Set(),{city:"",quote:""}).review.split(":")[1],"kept");
   const oldCheck = {...base, grad:"", adresa:"Tomasica bb"};
   oldCheck.postalEvidence = JSON.stringify({city:"Prijedor",zip:"",owner:postalOwner(oldCheck.primalac,oldCheck.brojTelefona,oldCheck.adresa,oldCheck.sourceId)});
