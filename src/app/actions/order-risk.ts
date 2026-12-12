@@ -31,7 +31,7 @@ function parseReference(value: FormDataEntryValue): OrderRiskReference | null {
 }
 
 function parseDecision(value: FormDataEntryValue | null): OrderRiskDecision | null {
-  return value === "approve" || value === "duplicate" || value === "restore" ? value : null;
+  return value === "approve" || value === "duplicate" || value === "cancel" || value === "restore" ? value : null;
 }
 
 function returnToOrders(formData: FormData, params: string) {

@@ -70,6 +70,9 @@ officialEntries.push({ place: "Livno", normalized: "livno", postalCode: "80101" 
 officialEntries.push({ place: "Sapna", normalized: "sapna", postalCode: "75411" });
 officialEntries.push({ place: "Begov Han", normalized: "begov han", postalCode: "72233" });
 officialEntries.push({ place: "Prozor-Rama", normalized: "prozor rama", postalCode: "88440" });
+// Standard delivery offices in Express One BA's /places directory.
+officialEntries.push({ place: "Hrasnica", normalized: "hrasnica", postalCode: "71212" });
+officialEntries.push({ place: "Laminci", normalized: "laminci", postalCode: "78407" });
 
 const primaryPlaceLabels = new Map<string, string>();
 const postalCodes: Record<string, string> = {};

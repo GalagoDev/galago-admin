@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ArrowLeft, Download, FlaskConical } from "lucide-react";
-import { getOrdersSheetRows,getReturnedSheetRows,isActiveOrderRow } from "@/lib/google-sheets";
-import { getOperationalExportWindow,isOrderInOperationalExportWindow } from "@/lib/order-workday";
+import { getOrdersSheetRows,getReturnedSheetRows } from "@/lib/google-sheets";
+import { getOperationalExportWindow } from "@/lib/order-workday";
+import { exportPlan } from "@/lib/order-exports";
 import { assessOrderRisks } from "@/lib/order-risk";
 import { orderHistoryReader } from "@/lib/order-risk-history";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
@@ -20,7 +21,7 @@ export default async function ExpressOnePage({searchParams}:{searchParams:Promis
   const period=getOperationalExportWindow();
   const preview=await Promise.all([getOrdersSheetRows({fresh:true}),getReturnedSheetRows({fresh:true}),
     Promise.resolve().then(()=>carrierDirectory(pilotKey())).catch(()=>null)]).then(([rows,returns,places])=>{
-    const orders=rows.filter(isActiveOrderRow).filter(r=>isOrderInOperationalExportWindow(r,period));
+    const orders=exportPlan(rows,period).cycle;
     const risks=assessOrderRisks(orders,rows,returns,new Date(),getExpressOneReturnRiskContacts(),orderHistoryReader(rows));
     return orders.map(r=>{
       const count=Number(r.brojPaketa.replace(",",".")),cod=Number(r.otkupnina.replace(",","."));

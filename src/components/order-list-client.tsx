@@ -1,5 +1,6 @@
 "use client";
 
+import { isNotForShipping } from "@/lib/order-risk-decisions";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useFormStatus } from "react-dom";
@@ -68,7 +69,7 @@ function riskReference(order: SheetOrderRow) {
   });
 }
 
-function RiskDecisionButton({
+export function RiskDecisionButton({
   order,
   decision,
   children,
@@ -76,7 +77,7 @@ function RiskDecisionButton({
   riskView,
 }: {
   order: SheetOrderRow;
-  decision: "approve" | "duplicate" | "restore";
+  decision: "approve" | "duplicate" | "cancel" | "restore";
   children: ReactNode;
   tone: "approve" | "duplicate" | "restore";
   riskView?: "export";
@@ -129,7 +130,7 @@ function HistoryLine({ entry }: { entry: RiskHistoryEntry }) {
   );
 }
 
-function RiskDetails({ order, risk, riskView }: { order: SheetOrderRow; risk: OrderRiskAssessment; riskView?: "export" }) {
+export function RiskDetails({ order, risk, riskView }: { order: SheetOrderRow; risk: OrderRiskAssessment; riskView?: "export" }) {
   if (risk.level === "none" && !risk.excluded) return null;
   const history = risk.history || [];
   const adverse = history.findIndex(entry => entry.outcome.tone === "bad");
@@ -496,7 +497,7 @@ export function OrderListClient({
         <div className="mt-4 text-center text-[11px] uppercase tracking-[0.14em] text-neutral-500">
           Ukupna otkupnina: {roundOrderAmount(
             filteredOrders
-              .filter((order) => !order.appStatus.startsWith("duplicate:"))
+              .filter((order) => !isNotForShipping(order.appStatus))
               .reduce((sum, order) => sum + parseOrderAmount(order.otkupnina), 0),
           )} KM
         </div>

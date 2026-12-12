@@ -29,6 +29,13 @@ export function getDb() {
   database.pragma("foreign_keys = ON");
 
   database.exec(`
+    CREATE TABLE IF NOT EXISTS order_exports (
+      order_key TEXT PRIMARY KEY,
+      state TEXT NOT NULL CHECK(state IN ('pending','excel','supplement')),
+      cycle TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS documents (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       type TEXT NOT NULL,

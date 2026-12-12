@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isDirectoryZip } from "./bih-postal.ts";
+import { isDirectoryZip, lookupPlaceByPostalCode, normalizeBosnianText } from "./bih-postal.ts";
 import { createOrderFingerprint } from "./order-fingerprint.ts";
 import { inspectPostal, readPostalSource } from "./order-postal.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
@@ -18,7 +18,13 @@ export function sheetPostalReview(row: SheetOrderRow) {
   if ((row.postalReview === stamp || ["matched", "fixed", "kept"].includes(automated))
       && canConfirmPostal(row.grad, source, result.candidates)
       && (!result.routed || result.routed === row.grad)) result.reason = "";
-  return { ...result, source, stamp, automated, assessedVersion: signature === stamp ? tag : "" };
+  const street = normalizeBosnianText(row.adresa);
+  // A locality pasted over an originally empty address isn't a street.
+  // Don't block settlement-only routing of the original postal source.
+  const missingStreet = !source && !!row.postalEvidence && !!street &&
+    street === normalizeBosnianText(lookupPlaceByPostalCode(row.grad) || "");
+  if (missingStreet) result.reason = "Nedostaje adresa dostave.";
+  return { ...result, source, stamp, automated, missingStreet, assessedVersion: signature === stamp ? tag : "" };
 }
 
 export function canConfirmPostal(zip: string, source: ReturnType<typeof readPostalSource>, candidates: string[]) {

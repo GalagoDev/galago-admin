@@ -1,3 +1,4 @@
+import { isNotForShipping } from "@/lib/order-risk-decisions";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -55,7 +56,7 @@ export function OrderListPage({
   summaryLabels?: { count: string; amount: string };
   afterList?: ReactNode;
 }) {
-  const activeOrders = orders.filter((order) => !order.appStatus.startsWith("duplicate:"));
+  const activeOrders = orders.filter((order) => !isNotForShipping(order.appStatus));
   const totalAmount = roundOrderAmount(
     activeOrders.reduce((sum, order) => sum + parseOrderAmount(order.otkupnina), 0),
   );

@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import { getDb } from "./db";
 import { courierOrderKey, courierPackageCount } from "./courier-status";
 import type { SheetOrderRow } from "./google-sheets";
@@ -12,7 +13,7 @@ export function historicalDeliveryOutcome(order: SheetOrderRow, evidence: Eviden
   const result = (label: string, source: string, tone: RiskOutcome["tone"]): RiskOutcome => ({ label, source, tone });
   const returned = order.appStatus.startsWith("returned:");
   const delivered = !returned && (order.appStatus.startsWith("delivered:") || order.deliveredChecked);
-  if (order.appStatus.startsWith("duplicate:")) return result("Nije poslano", "Evidencija narudžbi", "neutral");
+  if (isNotForShipping(order.appStatus)) return result("Nije poslano", "Evidencija narudžbi", "neutral");
 
   const count = courierPackageCount(order);
   const events = [...new Map(evidence.mail.map(m => [m.tracking, m])).values()];

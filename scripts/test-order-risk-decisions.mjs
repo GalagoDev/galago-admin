@@ -44,6 +44,9 @@ const checkedRisk = assessOrderRisks([checked], [orders[0], checked], [], new Da
 assert.equal(checkedRisk[checked.sheetRowNumber].unresolved, false);
 
 const duplicate = planOrderRiskDecisions(orders, [references[0]], "duplicate")[0];
+const cancel = planOrderRiskDecisions(orders, [references[0]], "cancel")[0];
+assert.equal(cancel.appStatus, `cancelled:${orders[0].fingerprint}`);
+assert.equal(planOrderRiskDecisions([{ ...orders[0], ...cancel }],[references[0]],"restore")[0].appStatus,"");
 assert.equal(duplicate.appStatus, `duplicate:${orders[0].fingerprint}`);
 assert.ok(duplicate.changeStatus);
 const restored = planOrderRiskDecisions([{ ...orders[0], ...duplicate }], [references[0]], "restore")[0];

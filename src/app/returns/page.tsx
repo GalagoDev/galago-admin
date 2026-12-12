@@ -1,3 +1,4 @@
+import { isNotForShipping } from "@/lib/order-risk-decisions";
 import { OrderListPage } from "@/components/order-list-page";
 import { ReturnOrderPicker } from "@/components/return-order-picker";
 import { ExpressOneReturnStatus } from "@/components/expressone-return-status";
@@ -46,10 +47,10 @@ export default async function ReturnsPage({
   const totalsAvailable = returnsResult.status === "fulfilled" && ordersResult.status === "fulfilled";
   const activeOrders = allOrders.filter(isActiveOrderRow);
   const recordedPackages = allOrders
-    .filter((order) => !order.appStatus.startsWith("duplicate:"))
+    .filter((order) => !isNotForShipping(order.appStatus))
     .reduce((sum, order) => sum + packageCount(order.brojPaketa), 0);
   const returnedPackages = orders
-    .filter((order) => !order.appStatus.startsWith("duplicate:"))
+    .filter((order) => !isNotForShipping(order.appStatus))
     .reduce((sum, order) => sum + packageCount(order.brojPaketa), 0);
   const returnRate = totalsAvailable && recordedPackages > 0
     ? (returnedPackages / recordedPackages) * 100

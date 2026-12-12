@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import { google, sheets_v4 } from "googleapis";
 
 import { getGoogleServiceAccountCredentials } from "@/lib/google-auth";
@@ -48,7 +49,7 @@ const sheetRowsCache = new Map<string, { expiresAt: number; data: SheetOrderRow[
 const sheetRowsInFlight = new Map<string, Promise<SheetOrderRow[]>>();
 
 function isInactiveOrderStatus(value: string) {
-  return value.startsWith("delivered:") || value.startsWith("returned:") || value.startsWith("duplicate:");
+  return value.startsWith("delivered:") || value.startsWith("returned:") || isNotForShipping(value);
 }
 
 export function isActiveOrderRow(order: Pick<SheetOrderRow, "appStatus"> & { deliveredChecked?: boolean }) {

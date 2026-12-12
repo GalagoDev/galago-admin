@@ -7,11 +7,19 @@ const printedPlaceKeys: Record<string, string> = { vikici: "vikidi", kosjerovo: 
 
 // The historical handbook has a broken capital Ć glyph. Use it only with corroborating
 // municipality and a ZIP that still exists in the current directory, never for a street name.
-export function settlementZip(address: string, municipality: string) {
+export function settlementZip(address: string, municipality: string, printed = "") {
+  // Ilidža municipal street list and KS Official Gazette 9/2015. A street
+  // alone is never enough to infer a suburb from a Sarajevo checkout.
+  const street = norm(address).replace(/^(?:ul|ulica) /, "").replace(/ (?:br )?\d+[a-z]?$/, "");
+  if (["sarajevo", "ilidza"].includes(norm(municipality))) {
+    if (street === "mlinska" && printed === "71210") return printed;
+    if (street === "stari kovaci" && printed === "71212") return printed;
+  }
   const codes = new Set<string>();
   function addPlace(place: string, town: string) {
     const towns = [norm(town), norm(town.replace(/ć/ig,"d"))];
     const key = norm(place);
+    if (key === "brezik laminci" && towns.includes("gradiska")) codes.add("78407");
     // HP Mostar's current express directory lists Kostrč separately from Tolisa.
     if (key === "kostrc" && towns.includes("orasje")) codes.add("76276");
     const keys = new Set([key,norm(place.replace(/ć/ig,"d"))]);

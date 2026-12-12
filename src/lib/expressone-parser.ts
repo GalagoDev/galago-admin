@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import type { gmail_v1 } from "googleapis";
 import { parseAddressList } from "email-addresses";
 import { parseDocument } from "htmlparser2";
@@ -73,7 +74,7 @@ function orderedOn(order: SheetOrderRow) {
 export function matchExpressOneReturn(event: ExpressOneEvent, firstStatusAt: string, orders: SheetOrderRow[]) {
   const p = phone(event.phone), n = name(event.recipient), products = brands(event.product);
   if (p.length < 8 || !n) return { reason: "Nedostaje pouzdan telefon ili ime primaoca." };
-  let candidates = orders.filter(order => !order.appStatus.startsWith("duplicate:") && orderedOn(order) &&
+  let candidates = orders.filter(order => !isNotForShipping(order.appStatus) && orderedOn(order) &&
     orderedOn(order) <= firstStatusAt.slice(0, 10) && phone(order.brojTelefona) === p && name(order.primalac) === n);
   if (products.length) {
     const matched = candidates.filter(order => brands(order.artikal).some(b => products.includes(b)));

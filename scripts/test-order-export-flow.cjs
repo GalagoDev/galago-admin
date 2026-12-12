@@ -8,6 +8,9 @@ const XLSX = require("xlsx");
 
 // Load the real page, action and route with in-memory Sheets and Next adapters.
 const root = path.resolve(__dirname, "..");
+const temp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "galago-export-"));
+process.env.STORAGE_DIR = temp;
+process.env.DATABASE_PATH = path.join(temp, "orders.db");
 const originalResolve = Module._resolveFilename;
 Module._resolveFilename = function (request, parent, ...rest) {
   return originalResolve.call(this, request.startsWith("@/") ? path.join(root, "src", request.slice(2)) : request, parent, ...rest);
@@ -78,11 +81,12 @@ Module._load = function (request, parent, isMain) {
   if (request === "next/cache") return { revalidatePath: () => {} };
   if (request === "next/headers") return { cookies: async () => ({ get: () => authenticated ? { value: session.createSession() } : undefined }) };
   if (request === "@/components/order-list-page") return { OrderListPage: () => null };
+  if (request === "@/components/order-list-client") return { RiskDetails: () => null, RiskDecisionButton: () => null };
   if (request === "@/lib/order-workday") return { ...workday, getOperationalExportWindow: () => window };
   if (request === "@/lib/google-sheets") return {
     getOrdersSheetRows: async () => { if (readError) throw new Error("private upstream failure"); return rows; },
     getReturnedSheetRows: async () => [],
-    isActiveOrderRow: (row) => !row.deliveredChecked && !/^(delivered|returned|duplicate):/.test(row.appStatus),
+    isActiveOrderRow: (row) => !row.deliveredChecked && !/^(delivered|returned|duplicate|cancelled):/.test(row.appStatus),
   };
   if (request === "@/lib/google-orders") return {
     persistPostalBatch: async updates => {
@@ -116,6 +120,9 @@ async function expectRedirect(run, location) {
 
 (async () => {
   const { GET, POST } = require("../src/app/orders/export/route.ts");
+  const { getDb } = require("../src/lib/db.ts");
+  const { exportPlan, exportSelectionKey } = require("../src/lib/order-exports.ts");
+  const resetLedger = () => getDb().exec("DELETE FROM order_exports");
   const report = (keys) => (keys ? POST : GET)(new Request("http://localhost/orders/export", {
     method:keys ? "POST" : "GET", body:keys ? JSON.stringify(keys) : undefined,
     headers:{Accept:"application/json","X-Export-Report":"1"},
@@ -181,6 +188,7 @@ async function expectRedirect(run, location) {
   assert.ok(sheetPostalReview({ ...legacy, adresa: "Other street" }).reason, "editing the address invalidates confirmation");
   assert.ok(sheetPostalReview({ ...rows[1], grad:"71000", primalac:"Another recipient" }).reason);
   rows[1].grad = "99999";
+  resetLedger(); // Begin a fresh partial export with the same fixture.
   const evidence = rows[1].postalEvidence;
   rows[1].postalEvidence = "";
   aiOffline = true;
@@ -216,6 +224,9 @@ async function expectRedirect(run, location) {
   assert.match(supplement.headers.get("Content-Disposition"),/DOPUNA/);
   assert.deepEqual(recipients(Buffer.from(await supplement.arrayBuffer())),["Safe Buyer"]);
   assert.equal(exportMarkers.pop()[0],9,"use the corrected order's new position");
+  assert.equal((await report(keys)).status,422,"a stale tab must not export the supplement twice");
+  assert.deepEqual(exportPlan(rows,window).cycle.map(row=>row.sheetRowNumber),[7,11]);
+  resetLedger();
   rows[1].sheetRowNumber = 6;
   const last = rows[4];
   const savedLast = {...last};
@@ -271,7 +282,45 @@ async function expectRedirect(run, location) {
   await expectRedirect(() => actions.approveAllOrderRisksAction(form(selected)), "/login");
   const saved = rows.splice(0);
   assert.equal((await get(true)).status, 404);
-  rows.push(...saved);
+  resetLedger();
+  const oldWindow = {...window};
+  Object.assign(window,workday.getOperationalExportWindow(new Date("2026-12-12T09:00:00Z")));
+  const old = order(42,"Held Customer","061789012","08/12/2026","2026-12-07T21:03:47Z");
+  const alreadySent = order(43,"Other Customer","061789123","08/12/2026","2026-12-07T21:02:47Z");
+  rows.push(old,alreadySent);
+  old.postalReview = "zip3:check:" + postalStamp(old) + ":review4";
+  assert.deepEqual(exportPlan(rows,window).pending,[old],"recover legacy postal holds only");
+  const oldKeys = [exportSelectionKey(old)];
+  old.postalReview = "";
+  old.sheetRowNumber = 44;
+  assert.deepEqual(exportPlan(rows,window).pending,[old],"hold survives postal edits and row moves");
+  for (const status of ["duplicate:test","delivered:test","returned:test","cancelled:test"]) {
+    old.appStatus = status;
+    assert.equal((await report(oldKeys)).status,422);
+  }
+  old.appStatus = "";
+  old.deliveredChecked = true;
+  assert.equal((await report(oldKeys)).status,422);
+  old.deliveredChecked = false;
+  markerError = true;
+  assert.equal((await report(oldKeys)).status,503);
+  assert.deepEqual(exportPlan(rows,window).pending,[old]);
+  markerError = false;
+  const recovered = await report(oldKeys);
+  assert.equal(recovered.status,200);
+  assert.deepEqual(recipients(Buffer.from(await recovered.arrayBuffer())),["Held Customer"]);
+  assert.equal((await report(oldKeys)).status,422);
+  assert.equal((await report([exportSelectionKey(alreadySent)])).status,422);
+  const missed = order(45,"Missed Monday","061896543","14/12/2026","2026-12-13T12:00:00Z");
+  rows.push(missed);
+  assert.deepEqual(exportPlan(rows,window).pending,[]);
+  Object.assign(window,workday.getOperationalExportWindow(new Date("2026-12-15T08:30:00Z")));
+  assert.deepEqual(exportPlan(rows,window).pending,[missed],"no download attempt in an entire workday");
+  const {linkCourierOrder} = require("../src/lib/courier-tracking-store.ts");
+  linkCourierOrder(missed,["12345678"],"manual");
+  assert.deepEqual(exportPlan(rows,window).pending,[],"a linked parcel cannot be sent again");
+  rows.splice(0,rows.length,...saved);
+  Object.assign(window,oldWindow);
   const {runPostalBatch} = require("../src/lib/auto-postal-batch.ts");
   const {pendingPostal,planPostal} = require("../src/lib/postal-automation.ts");
   const bulk = Array.from({length:200},(_,i)=>({...legacy,sheetRowNumber:100+i, postalReview:"", sourceId:"old:"+i, grad:"80101"}));
@@ -282,6 +331,24 @@ async function expectRedirect(run, location) {
   assert.ok(bulk.every(r=>sheetPostalReview(r).automated==="kept" && !sheetPostalReview(r).reason));
   assert.equal(await runPostalBatch(bulk,rows),0,"no repeated calls for unchanged rows");
   const base = {...bulk[0],postalReview:""};
+  for (const [city, adresa, printed, expected] of [
+    ["Sarajevo","Mlinska 1","71210","71210"],
+    ["Sarajevo","Stari Kovači 2","71212","71212"],
+    ["Gradiska","Brezik Laminci 3","78411","78407"],
+    ["Gradiška","Brezik Laminci 4","78407","78407"],
+  ]) {
+    const target = {...base,adresa,grad:printed};
+    target.postalEvidence=JSON.stringify({city,zip:printed,owner:postalOwner(target.primalac,target.brojTelefona,adresa,target.sourceId)});
+    const update=planPostal(target,undefined,new Set());
+    assert.equal(update.zip,expected);
+    assert.equal(sheetPostalReview({...target,grad:update.zip,postalReview:update.review}).reason,"",city);
+  }
+  const missingStreet = {...base,adresa:"sapna",grad:"75411",sourceId:"telegram:test"};
+  missingStreet.postalEvidence=JSON.stringify({city:"Sapna",zip:"75411",
+    owner:postalOwner(missingStreet.primalac,missingStreet.brojTelefona,"",missingStreet.sourceId)});
+  assert.ok(sheetPostalReview(missingStreet).missingStreet);
+  assert.equal(sheetPostalReview({...missingStreet,adresa:"Primjer 3"}).reason,"");
+  assert.ok(sheetPostalReview({...missingStreet,adresa:"Primjer 3",brojTelefona:"061999333"}).reason);
   for (const [city,adresa,grad,printed,expected] of [
     ["Laktasi Kosjerovo","Lijevcanski put 1","","","78255"],
     ["Gračanica","Lukavica BB Ograđenica","75327","75327","75327"],
@@ -352,6 +419,7 @@ async function expectRedirect(run, location) {
   }
   console.log("Export flow passed: structured errors, review redirect, exact cycle, multi-date approval, exclusion, download control and XLSX output. No live data accessed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => {
+  fs.rmSync(temp, {recursive:true,force:true});
   if (originalAppPassword === undefined) delete process.env.APP_PASSWORD;
   else process.env.APP_PASSWORD = originalAppPassword;
 });

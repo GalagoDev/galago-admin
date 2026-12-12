@@ -1,6 +1,10 @@
 import type { SheetOrderRow } from "./google-sheets.ts";
 
-export type OrderRiskDecision = "approve" | "duplicate" | "restore";
+export type OrderRiskDecision = "approve" | "duplicate" | "cancel" | "restore";
+
+export function isNotForShipping(status: string) {
+  return status.startsWith("duplicate:") || status.startsWith("cancelled:");
+}
 export type OrderRiskReference = {
   sheetRowNumber: number;
   fingerprint: string;
@@ -30,14 +34,15 @@ export function planOrderRiskDecisions(
     let appStatus = order.appStatus;
     let riskReview = "";
     if (decision === "restore") {
-      if (appStatus !== `duplicate:${order.fingerprint}` || order.deliveredChecked) {
-        throw new Error("This order is not marked as duplicate.");
+      if ((appStatus !== `duplicate:${order.fingerprint}` && appStatus !== `cancelled:${order.fingerprint}`) || order.deliveredChecked) {
+        throw new Error("This order is not marked for exclusion.");
       }
       appStatus = "";
     } else {
       if (appStatus || order.deliveredChecked) throw new Error("Only an active order can be reviewed.");
-      riskReview = `${decision === "approve" ? "approved" : "duplicate"}:${order.fingerprint}`;
-      if (decision === "duplicate") appStatus = riskReview;
+      const state = decision === "approve" ? "approved" : decision === "cancel" ? "cancelled" : "duplicate";
+      riskReview = `${state}:${order.fingerprint}`;
+      if (decision !== "approve") appStatus = riskReview;
     }
     return {
       sheetRowNumber: order.sheetRowNumber,

@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
 import { isUsableOrderPhone, normalizeOrderPhone } from "./order-phone.ts";
 
@@ -82,7 +83,7 @@ function matchIdentity(current: Pick<SheetOrderRow, "primalac" | "brojTelefona">
 
 function outcome(order: SheetOrderRow) {
   if (order.appStatus.startsWith("returned:")) return "Povrat";
-  if (order.appStatus.startsWith("duplicate:")) return "Nije poslano";
+  if (isNotForShipping(order.appStatus)) return "Nije poslano";
   if (order.appStatus.startsWith("delivered:") || order.deliveredChecked) return "Dostavljeno";
   return "Na dostavi";
 }
@@ -105,7 +106,7 @@ function isApproved(order: SheetOrderRow) {
 }
 
 function isExcluded(order: SheetOrderRow) {
-  return order.appStatus === `duplicate:${order.fingerprint}`;
+  return isNotForShipping(order.appStatus);
 }
 
 export function assessOrderRisks(

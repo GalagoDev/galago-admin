@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
 import * as XLSX from "xlsx";
 
 import { markLastExportedOrder } from "@/lib/google-orders";
-import { getOrdersSheetRows, getReturnedSheetRows, isActiveOrderRow, type SheetOrderRow } from "@/lib/google-sheets";
+import { getOrdersSheetRows, getReturnedSheetRows, type SheetOrderRow } from "@/lib/google-sheets";
 import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
-import { getOperationalExportWindow, isOrderInOperationalExportWindow } from "@/lib/order-workday";
+import { getOperationalExportWindow } from "@/lib/order-workday";
+import { exportPlan, exportSelectionKey, finishExport } from "@/lib/order-exports";
 import { sheetPostalReview } from "@/lib/sheet-postal-review";
 import { runPostalBatch } from "@/lib/auto-postal-batch";
 import { pendingPostal } from "@/lib/postal-automation";
@@ -59,23 +59,15 @@ function exportError(request: Request, error: string, status: number) {
     : new Response(error, { status, headers: RESPONSE_HEADERS });
 }
 
-// Stable across ZIP/address corrections and row sorting. Never select by sheet position alone.
-function orderKey(order: SheetOrderRow) {
-  return createHash("sha256").update(JSON.stringify([order.sourceId, order.receivedAt,
-    order.dateLabel, order.primalac, order.brojTelefona, order.artikal, order.otkupnina])).digest("hex");
-}
-
 async function createExport(request: Request, retry?: Set<string>, scanned?: string): Promise<Response> {
   const window = getOperationalExportWindow();
   const [rows, returnedRows] = await Promise.all([
     getOrdersSheetRows({ fresh: true }),
     getReturnedSheetRows({ fresh: true }),
   ]);
-  const cycle = rows
-    .filter(isActiveOrderRow)
-    .filter((row) => isOrderInOperationalExportWindow(row, window));
-  const orders = retry ? cycle.filter(row => retry.has(orderKey(row))) : cycle;
-  if (retry && (orders.length !== retry.size || new Set(orders.map(orderKey)).size !== retry.size)) {
+  const plan = exportPlan(rows, window, !retry);
+  const orders = retry ? plan.pending.filter(row => retry.has(exportSelectionKey(row))) : plan.cycle;
+  if (retry && (orders.length !== retry.size || new Set(orders.map(exportSelectionKey)).size !== retry.size)) {
     return exportError(request, "Lista zadržanih narudžbi se promijenila. Dopuna nije izvezena.", 422);
   }
 
@@ -88,7 +80,7 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
     const buyers = invalidPhones.map(order => `${order.primalac} (red ${order.sheetRowNumber})`);
     return exportError(request, `Provjeri telefon: ${buyers.join(", ")}. Ispravi broj u Orders sheetu pa ponovi export.`, 422);
   }
-  const retryHeld = !!retry && scanned === undefined && !orders.some(pendingPostal);
+  const retryHeld = !!retry && scanned === undefined;
   const pending = orders.find(row => pendingPostal(row) || (retryHeld && sheetPostalReview(row).reason));
   if (pending) {
     const next = sheetPostalReview(pending).stamp;
@@ -113,11 +105,11 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
   for (const row of orders) {
     const { reason } = sheetPostalReview(row);
     if (reason || pendingPostal(row)) {
-      held.push({ key: orderKey(row), name: row.primalac, row: row.sheetRowNumber });
+      held.push({ key: exportSelectionKey(row), name: row.primalac, row: row.sheetRowNumber });
     } else ready.push(row);
   }
   if (!ready.length) return exportError(request,
-    `Nijedna narudžba još nema potvrđen ZIP. Nisu izvezeni: ${held.map(o => o.name).join(", ")}.`, 422);
+    `Nijedna adresa još nije potvrđena. Nisu izvezeni: ${held.map(o => o.name).join(", ")}.`, 422);
 
   const unresolvedRisks = unresolvedOrderRisks(assessOrderRisks(ready, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts()));
   if (unresolvedRisks.length > 0) {
@@ -153,10 +145,12 @@ async function createExport(request: Request, retry?: Set<string>, scanned?: str
   });
   await markLastExportedOrder(
     ready.at(-1)!.sheetRowNumber,
-    window.marker,
-    `${window.startLabel} 08:00 - ${window.endLabel} 08:00` +
-      (retry ? " (dopuna)" : "") + (held.length ? ` (izvezeno ${ready.length} od ${orders.length})` : ""),
+    retry ? `supplement:${window.marker}` : window.marker,
+    (retry ? `${[...new Set(ready.map(row => row.dateLabel))].join(", ")} (dopuna)`
+      : `${window.startLabel} 08:00 - ${window.endLabel} 08:00`) +
+      (held.length ? ` (izvezeno ${ready.length} od ${orders.length})` : ""),
   );
+  finishExport(ready, window, !!retry);
 
   const filenameDate = window.endLabel.split("/").reverse().join("-");
   const suffix = held.length ? `-DIO-${ready.length}-od-${orders.length}` : "";

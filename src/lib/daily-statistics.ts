@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
 import type { InventoryAlias, InventoryProduct } from "./inventory.ts";
 import { parseOrderAmount, roundOrderAmount } from "./order-amount.ts";
@@ -17,7 +18,7 @@ export function isReplacementOrder(order: SheetOrderRow) {
 }
 
 export function isOrderIncludedInStatistics(order: SheetOrderRow) {
-  return !order.appStatus.startsWith("duplicate:")
+  return !isNotForShipping(order.appStatus)
     && !order.appStatus.startsWith("returned:")
     && !isReplacementOrder(order);
 }

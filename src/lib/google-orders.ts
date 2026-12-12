@@ -4,7 +4,8 @@ import { getGoogleServiceAccountCredentials } from "@/lib/google-auth";
 import { cacheOrdersSheetSnapshot, invalidateSheetCache, isActiveOrderRow } from "@/lib/google-sheets";
 import { planOrderRiskDecisions, type OrderRiskDecision, type OrderRiskReference } from "@/lib/order-risk-decisions";
 import { orderInsertionPoint, parseSheetOrderRows } from "@/lib/sheet-order-parser";
-import { getTargetWorkdayLabel } from "@/lib/order-workday";
+import { getOperationalExportWindow, getTargetWorkdayLabel } from "@/lib/order-workday";
+import { exportPlan } from "@/lib/order-exports";
 import { postalOwner, type PostalSource } from "@/lib/order-postal";
 import { postalStamp } from "@/lib/sheet-postal-review";
 import type { PostalUpdate } from "@/lib/postal-automation";
@@ -383,6 +384,12 @@ export async function setOrderRiskDecisions(references: OrderRiskReference[], de
   const rows = response.data.values ?? [];
   const orders = parseSheetOrderRows(SHEET_NAME, rows);
   const updates = planOrderRiskDecisions(orders, references, decision);
+  if (decision === "cancel") {
+    const queue = exportPlan(orders, getOperationalExportWindow()).pending;
+    if (updates.some(u => !queue.some(row => row.sheetRowNumber === u.sheetRowNumber))) {
+      throw new Error("Order no longer pending export.");
+    }
+  }
   const header = String(rows[0]?.[RISK_REVIEW_COLUMN - 1] ?? "").trim();
   if (header && header !== "Risk review") throw new Error("Orders column O is already in use.");
 

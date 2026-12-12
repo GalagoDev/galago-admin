@@ -10,6 +10,7 @@ export const POSTAL_BATCH_SIZE = 24;
 
 export function pendingPostal(row: SheetOrderRow) {
   const c = sheetPostalReview(row);
+  if (c.missingStreet) return false;
   if (c.automated === "kept" && !row.postalEvidence) {
     const routed = settlementZip(row.adresa, lookupPlaceByPostalCode(row.grad) || "");
     if (routed && routed !== row.grad) return true;
@@ -59,14 +60,14 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const city = written ? namedPlace(written, hint) : street.city ||
     (!row.grad && /^brace zaimovic (?:\d+[a-z]? )?puracic$/.test(norm(row.adresa)) ? "Puračić" : "");
   const candidates = codesForDeliveryPlace(city);
-  const printed = deliveryCode(city, source?.zip || "");
+  const printed = deliveryCode(city, source?.zip || "", row.adresa);
   const history = deliveredZips.size === 1 ? [...deliveredZips][0] : "";
   let zip = row.grad;
   let status = "check";
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
   const municipality = city || written || (!source && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
   const village = printedSettlement(written,printed);
-  const routed = (municipality ? settlementZip(row.adresa,municipality) : "") || village;
+  const routed = (municipality ? settlementZip(row.adresa,municipality,printed) : "") || village;
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   const historyConflict = deliveredZips.size > 1 || (history && candidates.length && !candidates.includes(history));
   const addressConflict = written && street.city && candidates.length && !codesForDeliveryPlace(street.city).some(c => candidates.includes(c));

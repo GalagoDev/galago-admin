@@ -1,3 +1,4 @@
+import { isNotForShipping } from "./order-risk-decisions.ts";
 import type { gmail_v1 } from "googleapis";
 import { parseAddressList } from "email-addresses";
 import { readFirstWorksheet } from "./excel-workbook";
@@ -97,7 +98,7 @@ export function matchSettlement(row: SettlementRow, orders: SheetOrderRow[]) {
   const dates = (row.shipmentDates || [row.shippedOn]).map(d => Date.parse(d));
   // Search closed orders too: an old remittance must never close a repeat purchase instead.
   const candidates = orders.filter(order => {
-    if (name(order.primalac) !== name(row.recipient) || order.appStatus.startsWith("duplicate:")) return false;
+    if (name(order.primalac) !== name(row.recipient) || isNotForShipping(order.appStatus)) return false;
     const d = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(order.dateLabel);
     if (!d) return false;
     if (!dates.some(shipped => {
