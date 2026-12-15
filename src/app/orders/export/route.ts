@@ -5,7 +5,7 @@ import { getOrdersSheetRows, getReturnedSheetRows, type SheetOrderRow } from "@/
 import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { getOperationalExportWindow } from "@/lib/order-workday";
-import { exportPlan, finishExport } from "@/lib/order-exports";
+import { deliveryRefs, exportPlan, finishExport } from "@/lib/order-exports";
 import { addressKey, deliveredAddressIndex, planPostal, pendingPostal } from "@/lib/postal-automation";
 import { deliveryDirectory } from "@/lib/postal-directory";
 import { courierZip, deliveryProblem } from "@/lib/postal-validation";
@@ -66,7 +66,7 @@ async function createExport(request: Request, checked = false): Promise<Response
       : new Response(null, { status: 303, headers: { ...RESPONSE_HEADERS, Location: REVIEW_PATH } });
   }
 
-  const output = createCourierWorkbook(outputRows);
+  const output = createCourierWorkbook(outputRows, deliveryRefs(orders));
   const warnings = outputRows.flatMap(row => {
     const issues = [];
     if (row.primalac.trim().length < 2) issues.push("ime");

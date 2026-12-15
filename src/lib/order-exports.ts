@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { getDb } from "@/lib/db";
-import { courierOrderKey, legacyCourierOrderKey } from "@/lib/courier-status";
+import { courierOrderKey, courierPackageCount, legacyCourierOrderKey } from "@/lib/courier-status";
 import { isActiveOrderRow, type SheetOrderRow } from "@/lib/google-sheets";
 import { isOrderInOperationalExportWindow, type getOperationalExportWindow } from "@/lib/order-workday";
 import { isNotForShipping } from "@/lib/order-risk-decisions";
@@ -80,13 +80,32 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
   return { cycle, pending, carried, reviewable };
 }
 
+// Never use sheet position, product name, customer contact or a raw Shopify ID as Ref2.
+export function deliveryRefs(rows: SheetOrderRow[]) {
+  const seen = new Map<string, number>();
+  return rows.map(row => {
+    const key = courierOrderKey(row);
+    const index = seen.get(key) || 0;
+    seen.set(key, index + 1);
+    return "G" + hash([key, String(index)]).slice(0, 18).toUpperCase();
+  });
+}
+
 // Record the entire file as one unit. A date block can intentionally contain
 // a moved order. Its old export must not hide it from the new cycle.
 export function finishExport(rows: SheetOrderRow[], window: Cycle) {
   const db = getDb();
+  const refs = deliveryRefs(rows);
+  const keys = rows.map(courierOrderKey);
+  const register = db.prepare(`INSERT INTO delivery_exports(ref,order_key,expected,shopify_id,ambiguous)
+    VALUES (?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET ambiguous=MAX(ambiguous,excluded.ambiguous,order_key<>excluded.order_key)`);
   const update = db.prepare(`INSERT INTO order_exports(order_key,state,cycle) VALUES (?,'excel',?)
     ON CONFLICT(order_key) DO UPDATE SET state='excel',cycle=excluded.cycle,updated_at=CURRENT_TIMESTAMP`);
   db.transaction(() => {
-    for (const row of rows) update.run(identity(row),window.marker);
+    rows.forEach((row,i) => {
+      update.run(identity(row),window.marker);
+      const shopifyId = /^galago:(\d+)$/.exec(row.sourceId)?.[1] || null;
+      register.run(refs[i],keys[i],courierPackageCount(row),shopifyId,Number(keys.indexOf(keys[i])!==keys.lastIndexOf(keys[i]) || !!row.repeatReason));
+    });
   })();
 }

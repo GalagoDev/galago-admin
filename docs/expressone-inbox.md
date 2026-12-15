@@ -1,8 +1,13 @@
-# Express One BiH: receive-only webhook
+# Express One BiH: authenticated tracking inbox
 
 POST /api/integrations/expressone/webhook accepts JSON objects and arrays up to 256 KiB.
-This is an isolated onboarding inbox, not a customer notification or order processing job.
-It does not use the courier API key, dispatch shipments, update orders, call Shopify or send mail.
+Receipt storage and the normalized delivery_scans index commit together. The receiver
+does not use the courier API key, dispatch shipments or change the financial ledger.
+The protected /dostave dashboard separates shipment outcomes from the historic order ledger.
+Rate = returned / (delivered + returned); a mixed or incomplete shipment is not a full return.
+Ref br. 2 is column K in the courier workbook. Map it explicitly during Express One import.
+It is an opaque delivery_exports lookup key, not a name, phone or unscoped Shopify ID.
+Never use Ref1 (product) to match customers.
 
 Provision storage/expressone-inbox-v1 in the persistent application directory (mode 0700)
 outside the web root and release. Only copy receiver.json (mode 0600) there. Its fields are
@@ -25,5 +30,6 @@ Oversized or invalid requests return 413, 400, 415 or 422. Persistence failures 
 
 To pause intake, move receiver.json outside the inbox. To rotate the bearer token, replace
 its digest atomically and coordinate cutover. Keep the decryption key for past receipts.
-Do not replace the public route with the experimental account handler: validate the actual
-carrier envelope, timestamps, order reference and multi-parcel semantics in isolation first.
+The index keeps carrier numbers and local scan timestamps, without payload text, independently
+of the 30-day raw inbox. Run node --experimental-strip-types scripts/test-delivery-events.mjs
+and npm run test:order-export-flow when changing the mapping. Never ship offline.private.pem.

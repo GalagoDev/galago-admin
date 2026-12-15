@@ -9,6 +9,7 @@ import {
   Menu,
   Package,
   PackageX,
+  Truck,
   TriangleAlert,
   X,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import {
 const navigationItems = [
   { href: "/orders", label: "Nove narudžbe", icon: ClipboardList },
   { href: "/in-transit", label: "Na dostavi", icon: Package },
+  { href: "/dostave", label: "Express One", icon: Truck },
   { href: "/returns", label: "Povrati", icon: PackageX },
   { href: "/reklamacije", label: "Reklamacije", icon: TriangleAlert },
   { href: "/imports", label: "Uvozi", icon: Container },

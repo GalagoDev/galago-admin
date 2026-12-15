@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { CompactEncrypt, importSPKI } from "jose";
+import { readScans, saveScans } from "./delivery-events.ts";
 
 const maxBytes = 256 * 1024;
 const retentionMs = 30 * 24 * 60 * 60_000;
@@ -36,8 +37,7 @@ async function readPayload(request: Request) {
   }
 }
 
-// This isolated intake has no access to order mutations or mail. Do not assume a carrier
-// schema until a real test event is available. Only an offline private key can decrypt it.
+// Ingestion and the minimal tracking index commit together. No order writes or email here.
 export async function receiveExpressOne(request: Request, directory: string) {
   const auth = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i);
   if (!auth) return reply(401);
@@ -54,6 +54,7 @@ export async function receiveExpressOne(request: Request, directory: string) {
     const sealed = await new CompactEncrypt(new Uint8Array(body))
       .setProtectedHeader({ alg: "RSA-OAEP-256", enc: "A256GCM" }).encrypt(key);
     const digest = createHash("sha256").update(body).digest();
+    const scans = readScans(JSON.parse(new TextDecoder().decode(body)));
     const db = new Database(path.join(directory, "inbox.sqlite"), { timeout: 3000 });
     try {
       db.pragma("synchronous = FULL");
@@ -67,6 +68,7 @@ export async function receiveExpressOne(request: Request, directory: string) {
         db.prepare("DELETE FROM receipts WHERE received_at < ?").run(now - retentionMs);
         db.prepare("INSERT INTO receipts (digest, received_at, sealed) VALUES (?, ?, ?) ON CONFLICT(digest) DO NOTHING")
           .run(digest, now, sealed);
+        saveScans(db,scans);
       }).immediate();
     } finally {
       db.close();

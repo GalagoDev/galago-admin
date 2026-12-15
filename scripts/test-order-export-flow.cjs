@@ -133,7 +133,7 @@ async function expectRedirect(run, location) {
     const book = XLSX.read(bytes,{type:"buffer"});
     assert.deepEqual(book.SheetNames,["Sheet1"]);
     const lines = XLSX.utils.sheet_to_json(book.Sheets.Sheet1,{header:1});
-    assert.equal(lines[0].length,10);
+    assert.equal(lines[0].length,11);
     return lines.slice(1).map(r=>r[0]);
   };
   const get = (json = false) => GET(new Request("http://localhost/orders/export", { headers: json ? { Accept: "application/json" } : {} }));
@@ -168,7 +168,13 @@ async function expectRedirect(run, location) {
   const workbook = XLSX.read(Buffer.from(await response.arrayBuffer()), { type: "buffer", cellNF: true });
   const cells = XLSX.utils.sheet_to_json(workbook.Sheets.Sheet1, { header: 1 });
   assert.deepEqual(cells.slice(1).map((row) => row[0]), ["Safe Buyer", "Repeated Buyer", "Older Block Buyer"]);
-  assert.equal(cells[0].length, 10);
+  assert.deepEqual(cells[0].slice(7),["Ref br. 1","Dozvoljeno otvaranje","zamjenaska posiljka","Ref br. 2"]);
+  assert.equal(cells[1][7],rows[1].artikal);
+  assert.equal(workbook.Sheets.Sheet1.K2.z,"@");
+  const refs = cells.slice(1).map(row=>row[10]);
+  assert.ok(refs.every(ref=>/^G[A-F0-9]{18}$/.test(ref)));
+  assert.equal(new Set(refs).size,3);
+  assert.equal(require("../src/lib/db.ts").getDb().prepare("SELECT count(*) AS n FROM delivery_exports WHERE ref=?").get(refs[0]).n,1);
   assert.deepEqual([workbook.Sheets.Sheet1.D2.t, workbook.Sheets.Sheet1.D2.z, cells[1][3]], ["s", "@", "38761333333"]);
   assert.equal(exportMarkers.length, 1);
   assert.equal(exportMarkers[0][0], 11, "preserve sheet order and mark the last selected row");

@@ -29,6 +29,12 @@ export function getDb() {
   database.pragma("foreign_keys = ON");
 
   database.exec(`
+    CREATE TABLE IF NOT EXISTS delivery_exports (
+      ref TEXT PRIMARY KEY, order_key TEXT NOT NULL, expected INTEGER NOT NULL,
+      shopify_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
     CREATE TABLE IF NOT EXISTS order_exports (
       order_key TEXT PRIMARY KEY,
       state TEXT NOT NULL CHECK(state IN ('pending','excel','supplement')),

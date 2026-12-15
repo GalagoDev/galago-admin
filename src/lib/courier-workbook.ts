@@ -14,6 +14,7 @@ const EXPORT_HEADERS = [
   "Ref br. 1",
   "Dozvoljeno otvaranje",
   "zamjenaska posiljka",
+  "Ref br. 2",
 ];
 
 function toNumberOrOriginal(value: string) {
@@ -24,7 +25,7 @@ function toNumberOrOriginal(value: string) {
   return Number.isFinite(number) ? number : value;
 }
 
-function toExportRow(order: SheetOrderRow) {
+function toExportRow(order: SheetOrderRow, ref: string) {
   return [
     order.primalac,
     courierStreet(order),
@@ -36,13 +37,18 @@ function toExportRow(order: SheetOrderRow) {
     order.artikal,
     toNumberOrOriginal(order.dop),
     Number(order.zamjena.trim().replace(",", ".")) === 0 ? "" : toNumberOrOriginal(order.zamjena),
+    ref,
   ];
 }
 
-export function createCourierWorkbook(orders: SheetOrderRow[]) {
-  const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...orders.map(toExportRow)]);
+export function createCourierWorkbook(orders: SheetOrderRow[], refs: string[]) {
+  if (orders.length !== refs.length) throw new Error("Missing delivery reference");
+  const worksheet = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...orders.map((row,i) => toExportRow(row, refs[i]))]);
   // Phone identifiers must survive Excel display, resaving and courier import as literal digits.
-  for (let i = 0; i < orders.length; i++) worksheet[`D${i + 2}`].z = "@";
+  for (let i = 0; i < orders.length; i++) {
+    worksheet[`D${i + 2}`].z = "@";
+    worksheet[`K${i + 2}`].z = "@";
+  }
   worksheet["!cols"] = [
     { width: 21.85546875 },
     { width: 27.7109375 },
@@ -54,6 +60,7 @@ export function createCourierWorkbook(orders: SheetOrderRow[]) {
     { width: 46.28515625 },
     { width: 22.140625 },
     { width: 27 },
+    { width: 25 },
   ];
   worksheet["!rows"] = [{ hpt: 21 }, ...orders.map(() => ({ hpt: 15.75 }))];
 
