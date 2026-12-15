@@ -20,7 +20,7 @@ export function pendingPostal(row: SheetOrderRow) {
   if (!c.reason) return false;
   if (c.automated !== "check" || c.assessedVersion !== "zip3") return true;
   // Revisit old holds once, including rows with no routing match under the previous rules.
-  return !row.postalReview?.endsWith(":review5");
+  return !row.postalReview?.endsWith(":review6");
 }
 
 // Accept a model's spelling repair only when one directory name is exactly one edit away.
@@ -69,7 +69,8 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const finish = (choice: string) => { zip = choice; status = choice === row.grad ? "matched" : "fixed"; };
   const municipality = city || written || (!source && isDirectoryZip(row.grad) ? lookupPlaceByPostalCode(row.grad) || "" : "");
   const village = printedSettlement(written,printed);
-  const routed = (municipality ? settlementZip(row.adresa,municipality,printed) : "") || village || singleSettlementZip(written);
+  const streetRoute = municipality ? settlementZip(row.adresa,municipality,printed) : "";
+  const routed = streetRoute || village || singleSettlementZip(written);
   if (routed && !candidates.includes(routed)) candidates.push(routed);
   // Discard a mistyped source ZIP only if it isn't a competing office
   // and the named locality has one corroborated destination.
@@ -85,7 +86,11 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   if (!source?.conflict && (!source?.uncertain || confirmedPair || inline) && !street.conflict && !historyConflict && !addressConflict && (!row.postalEvidence || source)) {
     if (routed) {
       const municipalDefault = village === routed || (printed === defaultDeliveryZip(city) && !codesForDeliveryPlace(city).includes(routed));
-      if ((!printed || printed === routed || municipalDefault) && (!history || history === routed)) finish(routed);
+      // A precise locality + municipality can point to a different delivery
+      // office from the sorting hub used at checkout (e.g. Komar, Donji Vakuf).
+      const verifiedRoute = streetRoute && source?.city && !source.uncertain && places &&
+        confirmedOffice(places, streetRoute) && !codesForDeliveryPlace(city).includes(printed);
+      if ((!printed || printed === routed || municipalDefault || verifiedRoute) && (!history || history === routed)) finish(routed);
     }
     else if (candidates.length && (!printed || candidates.includes(printed))) {
       const fallback = candidates.length === 1 ? candidates[0] :
@@ -106,7 +111,7 @@ export function planPostal(row: SheetOrderRow, recovered: PostalSource | undefin
   const after = { ...row, grad: zip, postalEvidence: evidence };
   return { before: previous.stamp, previousReview: row.postalReview || "", number: row.sheetRowNumber, zip, evidence,
     review: "zip3:" + status + ":" + postalStamp(after) + (status === "fixed" ? ":" + row.grad.replace(/:/g," ").slice(0,80) :
-      status === "check" ? ":review5" : "") };
+      status === "check" ? ":review6" : "") };
 }
 
 export function deliveredAddressIndex(rows: SheetOrderRow[]) {

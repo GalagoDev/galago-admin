@@ -3,6 +3,21 @@ import type { Place } from "./expressone-pilot.ts";
 import type { SheetOrderRow } from "./google-sheets.ts";
 import { sheetPostalReview } from "./sheet-postal-review.ts";
 import { singleSettlementZip } from "./postal-routing.ts";
+import { intakeZip } from "./order-postal.ts";
+
+// Formatting a workbook must never remove a buyer. Prefer a corroborated
+// route, then preserve the supplied digits. Never invent a missing ZIP.
+export function courierZip(row: SheetOrderRow) {
+  const check = sheetPostalReview(row);
+  const source = check.source;
+  if (!check.reason) return row.grad;
+  const zip = source && intakeZip(source,row.adresa);
+  if (zip) return zip;
+  const explicit = row.grad.match(/\b\d{5}\b/)?.[0];
+  if (explicit) return explicit;
+  if (source && /^\d{5}$/.test(source.zip)) return source.zip;
+  return intakeZip({city:row.grad,zip:""},row.adresa);
+}
 
 function canonical(value: string) {
   return norm(value).replace(/^i sarajevo$/, "istocno sarajevo")

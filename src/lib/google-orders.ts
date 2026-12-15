@@ -383,9 +383,12 @@ export async function setOrderRiskDecisions(references: OrderRiskReference[], de
   });
   const rows = response.data.values ?? [];
   const orders = parseSheetOrderRows(SHEET_NAME, rows);
-  const updates = planOrderRiskDecisions(orders, references, decision);
+  const window = getOperationalExportWindow();
+  const plan = exportPlan(orders, window);
+  const repeats = new Map(plan.cycle.filter(r=>r.repeatReason).map(r=>[r.sheetRowNumber,r]));
+  const updates = planOrderRiskDecisions(orders.map(r=>repeats.get(r.sheetRowNumber) || r), references, decision);
   if (decision === "cancel") {
-    const queue = exportPlan(orders, getOperationalExportWindow()).pending;
+    const queue = plan.pending;
     if (updates.some(u => !queue.some(row => row.sheetRowNumber === u.sheetRowNumber))) {
       throw new Error("Order no longer pending export.");
     }
@@ -396,6 +399,14 @@ export async function setOrderRiskDecisions(references: OrderRiskReference[], de
   const data: sheets_v4.Schema$ValueRange[] = [];
   if (!header) data.push({ range: `'${SHEET_NAME}'!O1`, values: [["Risk review"]] });
   for (const update of updates) {
+    if (decision === "approve" && repeats.has(update.sheetRowNumber)) {
+      const row = orders.find(r=>r.sheetRowNumber === update.sheetRowNumber)!;
+      // Give the new shipment its own tracking key only on explicit approval.
+      row.receivedAt = new Date(Math.min(Date.now(),window.end.getTime()-1)).toISOString();
+      row.deliveredChecked = false;
+      data.push({ range: `'${SHEET_NAME}'!M${row.sheetRowNumber}:N${row.sheetRowNumber}`, values:[[row.receivedAt,""]] });
+      data.push({ range: `'${SHEET_NAME}'!P${row.sheetRowNumber}`, values:[[false]] });
+    }
     if (update.changeStatus) data.push({ range: `'${SHEET_NAME}'!L${update.sheetRowNumber}`, values: [[update.appStatus]] });
     if (update.changeReview) data.push({ range: `'${SHEET_NAME}'!O${update.sheetRowNumber}`, values: [[update.riskReview]] });
   }

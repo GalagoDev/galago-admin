@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db";
 import { courierOrderKey, legacyCourierOrderKey } from "@/lib/courier-status";
 import { isActiveOrderRow, type SheetOrderRow } from "@/lib/google-sheets";
 import { isOrderInOperationalExportWindow, type getOperationalExportWindow } from "@/lib/order-workday";
+import { isNotForShipping } from "@/lib/order-risk-decisions";
 import { parseSheetDateLabel } from "@/lib/sheet-dates";
 
 type Cycle = ReturnType<typeof getOperationalExportWindow>;
@@ -23,9 +24,10 @@ function identity(row: SheetOrderRow) {
   return hash(["manual", row.receivedAt || row.dateLabel, row.primalac, row.brojTelefona, row.artikal]);
 }
 
-// The client can request only the same buyer and item it saw before revalidation.
-export function exportSelectionKey(row: SheetOrderRow) {
-  return hash([identity(row), row.dateLabel, row.primalac, row.brojTelefona, row.artikal, row.otkupnina]);
+// Compare the ten shipment fields, including the ZIP, but not the metadata
+// reset on copy. courierOrderKey normalizes numeric cells (1 vs 1.00).
+function copyKey(row: SheetOrderRow) {
+  return courierOrderKey({ ...row, dateLabel: "", receivedAt: "", sourceId: "" });
 }
 
 export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = false) {
@@ -34,50 +36,57 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
     .map(r => [r.order_key, r]));
   const linked = new Set((db.prepare(`SELECT DISTINCT order_key FROM courier_order_links
     JOIN courier_order_parcels USING(order_key) WHERE suppressed=0`).all() as {order_key: string}[]).map(r => r.order_key));
-  const cycle: SheetOrderRow[] = [], pending: SheetOrderRow[] = [], cancelled: SheetOrderRow[] = [];
+  const cycle: SheetOrderRow[] = [], pending: SheetOrderRow[] = [];
   const carried: SheetOrderRow[] = [], reviewable: SheetOrderRow[] = [];
-  const remember: string[] = [];
   const currentDay = parseSheetDateLabel(window.endLabel);
+  const latest = new Map<string, number>();
+  for (const row of rows) {
+    if (isNotForShipping(row.appStatus)) continue;
+    const day = parseSheetDateLabel(row.dateLabel);
+    if (day < firstTrackedDay || day > currentDay) continue;
+    const key = copyKey(row);
+    latest.set(key, Math.max(day, latest.get(key) || 0));
+  }
   for (const row of rows) {
     const day = parseSheetDateLabel(row.dateLabel);
     const current = isOrderInOperationalExportWindow(row, window);
     const record = records.get(identity(row));
-    const missed = day > 0 && day < currentDay && !current &&
-      (day >= firstTrackedDay || row.postalReview?.startsWith("zip3:check:"));
-    if (!current && !record && !missed && day < currentDay) continue;
-    if (row.appStatus.startsWith("cancelled:")) {
-      if (record?.state === "pending") cancelled.push(row);
+    if (row.riskReview === `skip:${row.dateLabel}:${row.fingerprint}`) continue;
+    if (isNotForShipping(row.appStatus)) continue;
+    if (!current && (day < firstTrackedDay || day < (latest.get(copyKey(row)) || 0))) continue;
+    const assigned = row.dateLabel === window.endLabel;
+    const confirmed = row.riskReview === `resend:${row.dateLabel}:${row.fingerprint}`;
+    const previousFile = record && record.state !== "pending" && record.cycle !== window.marker && !confirmed;
+    const tracked = linked.has(courierOrderKey(row)) || linked.has(legacyCourierOrderKey(row));
+    const oldIntake = Date.parse(row.receivedAt) < window.start.getTime();
+    const moved = assigned && (previousFile || (oldIntake && (!isActiveOrderRow(row) || tracked)));
+    if (moved) {
+      // A cut/paste has no remaining original for the copy detector to find.
+      // Keep terminal status intact until an operator explicitly approves a resend.
+      const reason = row.appStatus.startsWith("returned:") ? "raniji povrat" :
+        row.deliveredChecked || row.appStatus.startsWith("delivered:") ? "ranija dostava" :
+        tracked ? "već ima pošiljku kod kurira" : "ranije izvezena u Excel";
+      cycle.push({...row, repeatReason:reason});
       continue;
     }
-    if (!isActiveOrderRow(row) || linked.has(courierOrderKey(row)) || linked.has(legacyCourierOrderKey(row))) continue;
-    if (!record || record.state === "pending") reviewable.push(row);
-    // A repeat download of today's full file stays possible, but a separate
-    // supplement (even from the same morning) must not reappear in it.
-    if (current && (!record || record.state === "pending" ||
-      (record.state === "excel" && record.cycle === window.marker))) cycle.push(row);
-    if (record?.state === "pending" || (!record && (missed || (attempting && current)))) {
-      pending.push(row);
-      if (!current && day && day < currentDay) carried.push(row);
-      if (!record) remember.push(identity(row));
+    if (!isActiveOrderRow(row) || tracked || previousFile || (record?.state === "supplement" && !confirmed)) continue;
+    if (current) cycle.push(row);
+    else if (day < currentDay && (!record || record.state === "pending" || record.cycle === window.marker)) carried.push(row);
+    if (!record || record.state === "pending") {
+      reviewable.push(row);
+      if (day < currentDay || (current && attempting) || record) pending.push(row);
     }
   }
-  if (remember.length) {
-    const insert = db.prepare("INSERT OR IGNORE INTO order_exports (order_key,state,cycle) VALUES (?,'pending',?)");
-    db.transaction(() => { for (const key of remember) insert.run(key, window.marker); })();
-  }
-  return { cycle, pending, cancelled, carried, reviewable };
+  return { cycle, pending, carried, reviewable };
 }
 
-// Commit only after the workbook and Sheets marker succeed. A stale parallel
-// supplement cannot claim a row twice, even in a separate server process.
-export function finishExport(rows: SheetOrderRow[], window: Cycle, supplement: boolean) {
+// Record the entire file as one unit. A date block can intentionally contain
+// a moved order. Its old export must not hide it from the new cycle.
+export function finishExport(rows: SheetOrderRow[], window: Cycle) {
   const db = getDb();
-  const update = db.prepare(`UPDATE order_exports SET state=?, cycle=?, updated_at=CURRENT_TIMESTAMP
-    WHERE order_key=? AND (state='pending' OR (state='excel' AND cycle=? AND ?=0))`);
+  const update = db.prepare(`INSERT INTO order_exports(order_key,state,cycle) VALUES (?,'excel',?)
+    ON CONFLICT(order_key) DO UPDATE SET state='excel',cycle=excluded.cycle,updated_at=CURRENT_TIMESTAMP`);
   db.transaction(() => {
-    for (const row of rows) {
-      const result = update.run(supplement ? "supplement" : "excel", window.marker, identity(row), window.marker, Number(supplement));
-      if (result.changes !== 1) throw new Error("Stale export selection");
-    }
+    for (const row of rows) update.run(identity(row),window.marker);
   })();
 }

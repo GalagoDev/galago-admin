@@ -27,6 +27,17 @@ function resolvePair(source: PostalSource, address: string): PostalSource {
   return { ...source, city: village, conflict: false, uncertain: false };
 }
 
+// Preserve a complete village + house-number line even if the model
+// transcribed the place but discarded the only address.
+export function numberedLocality(text: string, city: string) {
+  const lines = text.split(/[\n,;]/u).map(s=>s.trim()).filter(line=>{
+    const place = /^(.+?)\s+(?:(?:br\.?|broj)\s*)?(?:\d{1,4}[a-z]?(?:\/\d{1,3})?|b\.?\s*b\.?)$/iu.exec(line)?.[1];
+    return place && (!city || normalizeBosnianText(city) === normalizeBosnianText(place)) &&
+      (codesForDeliveryPlace(place).length || singleSettlementZip(place));
+  });
+  return lines.length === 1 ? lines[0] : "";
+}
+
 // Only accept a place written in an address field/segment, not a word inside a street or article.
 export function textPostalSource(text: string, transcribedCity: string, transcribedZip: string): PostalSource {
   const cities = new Map<string, string>();
@@ -37,7 +48,8 @@ export function textPostalSource(text: string, transcribedCity: string, transcri
     if (!part || /^(?:sds|tel(?:efon)?|artikal|paketa|cijena)\b/iu.test(part)) continue;
     addressParts.push(part);
     const codes = part.match(/\b\d{5}\b/g) || [];
-    const place = part.replace(/\b\d{5}\b/g, "").replace(/[()]/g, " ").trim();
+    const numbered = transcribedCity && numberedLocality(part,transcribedCity);
+    const place = numbered ? transcribedCity : part.replace(/\b\d{5}\b/g, "").replace(/[()]/g, " ").trim();
     const key = normalizeBosnianText(place);
     if ((key && (codesForDeliveryPlace(place).length || key === normalizeBosnianText(transcribedCity)))) {
       cities.set(key, place);

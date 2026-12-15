@@ -7,6 +7,7 @@ import { parseSheetOrderRows } from "@/lib/sheet-order-parser";
 import { getOperationalExportWindow, getTargetWorkdayLabel } from "@/lib/order-workday";
 
 export type SheetOrderRow = {
+  repeatReason?: string;
   postalEvidence?: string;
   postalReview?: string;
   rowNumber: number;

@@ -43,6 +43,10 @@ export function settlementZip(address: string, municipality: string, printed = "
     // HP Mostar's current express directory lists Kostrč separately from Tolisa.
     if (key === "kostrc" && towns.includes("orasje")) codes.add("76276");
     const keys = new Set([key,norm(place.replace(/ć/ig,"d"))]);
+    // The settlement registry uses both "Bukovica Velika" and "Velika Bukovica".
+    // Only the entries belonging to the supplied municipality count.
+    const reversed = key.replace(/^(velika|mala|veliki|mali|gornja|donja|gornji|donji) (.+)$/, "$2 $1");
+    if (reversed !== key && codesForDeliveryPlace(key).length) keys.add(reversed);
     if (Object.hasOwn(printedPlaceKeys,key)) keys.add(printedPlaceKeys[key]);
     for (const k of keys) {
       const options = Object.hasOwn(settlements,k) ? settlements[k] : [];
@@ -59,7 +63,7 @@ export function settlementZip(address: string, municipality: string, printed = "
     }
   }
   for (const field of address.split(/[,;\n]/)) {
-    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"")
+    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+naselje\s+.+$/iu,"").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"")
       .replace(/\s+(?:br\.?\s*)?\d+[a-z]?(?:\/\d+)?$/iu, "").trim();
     if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
     addPlace(place,municipality);

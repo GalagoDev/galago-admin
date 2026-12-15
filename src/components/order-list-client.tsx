@@ -66,6 +66,7 @@ function riskReference(order: SheetOrderRow) {
     fingerprint: order.fingerprint,
     dateLabel: order.dateLabel,
     sourceId: order.sourceId,
+    repeatReason: order.repeatReason,
   });
 }
 

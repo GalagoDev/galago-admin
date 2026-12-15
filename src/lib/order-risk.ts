@@ -102,11 +102,12 @@ function differenceInDays(later: number, earlier: number) {
 }
 
 function isApproved(order: SheetOrderRow) {
-  return order.riskReview === `approved:${order.fingerprint}`;
+  return !order.repeatReason && (order.riskReview === `approved:${order.fingerprint}` ||
+    order.riskReview === `resend:${order.dateLabel}:${order.fingerprint}`);
 }
 
 function isExcluded(order: SheetOrderRow) {
-  return isNotForShipping(order.appStatus);
+  return isNotForShipping(order.appStatus) || order.riskReview === `skip:${order.dateLabel}:${order.fingerprint}`;
 }
 
 export function assessOrderRisks(
@@ -151,6 +152,7 @@ export function assessOrderRisks(
     const carrierReturnCount = new Set(carrierMatches.map((candidate) => candidate.tracking)).size;
 
     const reasons: string[] = [];
+    if (current.repeatReason) reasons.push(`Premještena narudžba: ${current.repeatReason}. Provjeri prije ponovnog slanja.`);
     // A held shipment may already have been entered again under a new ID.
     const replacement = carried.includes(current) && allOrders.find(candidate =>
       candidate.sheetRowNumber !== current.sheetRowNumber && isEarlier(current,candidate) &&
@@ -175,7 +177,7 @@ export function assessOrderRisks(
       reasons.push("Express One email bilježi povrat za ovog kupca; povezivanje narudžbe čeka provjeru.");
     }
 
-    const hasCriticalRisk = !!replacement || activePhoneMatches.length > 0
+    const hasCriticalRisk = !!current.repeatReason || !!replacement || activePhoneMatches.length > 0
       || recentPhoneMatches.length > 0
       || historicalReturns.length > 0
       || returnSheetMatches.length > 0
@@ -191,7 +193,7 @@ export function assessOrderRisks(
     result[current.sheetRowNumber] = {
       sheetRowNumber: current.sheetRowNumber,
       level,
-      unresolved: level !== "none" && !current.appStatus && !current.deliveredChecked && !approved && !excluded,
+      unresolved: level !== "none" && (!!current.repeatReason || (!current.appStatus && !current.deliveredChecked)) && !approved && !excluded,
       approved,
       excluded,
       reasons,

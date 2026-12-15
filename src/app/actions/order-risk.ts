@@ -24,6 +24,7 @@ function parseReference(value: FormDataEntryValue): OrderRiskReference | null {
       fingerprint: parsed.fingerprint,
       dateLabel: parsed.dateLabel,
       sourceId: parsed.sourceId || "",
+      repeatReason: typeof parsed.repeatReason === "string" ? parsed.repeatReason : undefined,
     };
   } catch {
     return null;

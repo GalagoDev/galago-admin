@@ -9,7 +9,7 @@ import {
   type TelegramOrderDraft,
 } from "@/lib/telegram-orders";
 import { phoneCandidatesFromText, resolveOrderPhone, verifyImagePhone } from "@/lib/order-phone";
-import { intakeZip, textPostalSource, type PostalSource } from "@/lib/order-postal";
+import { intakeZip, numberedLocality, textPostalSource, type PostalSource } from "@/lib/order-postal";
 import { normalizeBosnianText } from "@/lib/bih-postal";
 
 const DEFAULT_MODEL = "gpt-5.6-luna";
@@ -21,7 +21,7 @@ const telegramOrderSchema = z
     brojTelefona: z.string().describe("Copy the complete phone exactly as written, including all final digits. Do not normalize, shorten, correct or guess. Empty if unreadable."),
     grad: z.string().describe("Verbatim delivery town/locality, not a postal code. Empty if not explicitly given."),
     printedZip: z.string().describe("Verbatim customer postal code only if printed as part of the delivery address, otherwise empty. Never infer."),
-    adresa: z.string().describe("Shipping street/address, without city/ZIP when separable."),
+    adresa: z.string().describe("Shipping street/address. Preserve the complete locality and number if that is the only address (e.g. Bratunac 131)."),
     artikal: z.string().describe("Product name from the last user-provided item text, without its trailing price."),
     brojPaketa: z.string().describe("Number of packages when explicitly stated; otherwise 1."),
     ukupanIznos: z.string().describe("Final customer payment amount from the item caption/text, without currency; empty if absent."),
@@ -172,6 +172,13 @@ async function extractWithOpenAI(input: {
     if (!raw) throw new Error("OpenAI nije vratio narudžbu.");
 
     const parsed = telegramOrderSchema.parse(JSON.parse(raw));
+    if (!cleanup(parsed.adresa) || /^(-|bb|\d{1,4})$/i.test(cleanup(parsed.adresa))) {
+      const line = numberedLocality(sourceText, parsed.grad);
+      if (line) {
+        parsed.adresa = line;
+        if (!parsed.grad) parsed.grad = line.replace(/\s+(?:(?:br\.?|broj)\s*)?(?:\d{1,4}[a-z]?(?:\/\d{1,3})?|b\.?\s*b\.?)$/iu, "");
+      }
+    }
     let postal = textPostalSource(sourceText, parsed.grad, parsed.printedZip);
     if (input.imageBytes && input.mimeType) {
       // Read independently, without showing the first reading, so a plausible wrong digit is not silently accepted.

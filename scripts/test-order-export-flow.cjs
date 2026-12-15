@@ -69,12 +69,13 @@ async function persist(references, decision) {
 const originalLoad = Module._load;
 let aiCalls = 0;
 let aiOffline = false;
+let directoryOffline = false;
 const places = [
   ["Sarajevo","71000"],["Livno","80101"],["Doborovci","75328"],["Orahova","78406"],
-  ["Laminci","78407"],["Sapna","75411"],["Hrasnica","71212"],["Ilidža","71210"],
+  ["Oborci","70225"],["V. Bukovica","74213"],["Bratunac","75420"],["Laminci","78407"],["Sapna","75411"],["Hrasnica","71212"],["Ilidža","71210"],
 ].map(([name,zip])=>({name,zip}));
 Module._load = function (request, parent, isMain) {
-  if (request === "@/lib/postal-directory") return { deliveryDirectory: async () => places };
+  if (request === "@/lib/postal-directory") return { deliveryDirectory: async () => { if(directoryOffline) throw Error("Offline"); return places; } };
   if (request === "openai") return class { chat = {completions:{create:async input=>{
     aiCalls++;
     if (aiOffline) throw new Error("Test service unavailable");
@@ -124,14 +125,10 @@ async function expectRedirect(run, location) {
 }
 
 (async () => {
-  const { GET, POST } = require("../src/app/orders/export/route.ts");
+  const { GET } = require("../src/app/orders/export/route.ts");
   const { getDb } = require("../src/lib/db.ts");
-  const { exportPlan, exportSelectionKey } = require("../src/lib/order-exports.ts");
+  const { exportPlan } = require("../src/lib/order-exports.ts");
   const resetLedger = () => getDb().exec("DELETE FROM order_exports");
-  const report = (keys) => (keys ? POST : GET)(new Request("http://localhost/orders/export", {
-    method:keys ? "POST" : "GET", body:keys ? JSON.stringify(keys) : undefined,
-    headers:{Accept:"application/json","X-Export-Report":"1"},
-  }));
   const recipients = bytes => {
     const book = XLSX.read(bytes,{type:"buffer"});
     assert.deepEqual(book.SheetNames,["Sheet1"]);
@@ -193,59 +190,43 @@ async function expectRedirect(run, location) {
   assert.ok(sheetPostalReview({ ...legacy, adresa: "Other street" }).reason, "editing the address invalidates confirmation");
   assert.ok(sheetPostalReview({ ...rows[1], grad:"71000", primalac:"Another recipient" }).reason);
   rows[1].grad = "99999";
-  resetLedger(); // Begin a fresh partial export with the same fixture.
+  resetLedger();
   const evidence = rows[1].postalEvidence;
   rows[1].postalEvidence = "";
   aiOffline = true;
-  const offline = await report();
-  assert.equal(offline.status,200);
-  assert.equal((await offline.json()).count,2,"AI outage must not block valid rows");
-  exportMarkers.pop();
-  aiOffline = false;
-  const unknown = await report();
-  assert.equal(unknown.status,200);
-  const partial = await unknown.json();
-  assert.equal(partial.count,2);
-  assert.match(partial.filename,/DIO-2-od-3/);
-  assert.deepEqual(partial.held.map(h=>[h.row,h.name]),[[6,"Safe Buyer"]]);
-  assert.deepEqual(recipients(Buffer.from(partial.workbook,"base64")),["Repeated Buyer","Older Block Buyer"]);
-  assert.equal(exportMarkers.pop()[0],11);
-  const direct = await get();
-  assert.match(direct.headers.get("Content-Disposition"),/DIO-2-od-3/);
-  assert.deepEqual(recipients(Buffer.from(await direct.arrayBuffer())),["Repeated Buyer","Older Block Buyer"]);
-  exportMarkers.pop();
-  const keys = partial.held.map(h=>h.key);
-  const beforeRetry = aiCalls;
-  assert.equal((await report(keys)).status,422,"all held: no empty workbook");
-  assert.ok(aiCalls > beforeRetry,"retry even if the held row is unchanged");
-  assert.equal((await report([])).status,400);
-  assert.equal((await report(["0".repeat(64)])).status,422,"never substitute a different buyer");
-  assert.equal(exportMarkers.length, 1);
-  rows[1].postalEvidence = evidence;
-  rows[1].grad = "71000";
-  rows[1].sheetRowNumber = 9;
-  const supplement = await report(keys);
-  assert.equal(supplement.status,200);
-  assert.match(supplement.headers.get("Content-Disposition"),/DOPUNA/);
-  assert.deepEqual(recipients(Buffer.from(await supplement.arrayBuffer())),["Safe Buyer"]);
-  assert.equal(exportMarkers.pop()[0],9,"use the corrected order's new position");
-  assert.equal((await report(keys)).status,422,"a stale tab must not export the supplement twice");
-  assert.deepEqual(exportPlan(rows,window).cycle.map(row=>row.sheetRowNumber),[7,11]);
-  resetLedger();
-  rows[1].sheetRowNumber = 6;
+  const fullNames = ["Safe Buyer","Repeated Buyer","Older Block Buyer"];
+  for (directoryOffline of [true,false]) {
+    const file = await get(true);
+    assert.equal(file.status,200);
+    assert.equal(file.headers.get("X-Order-Count"),"3");
+    assert.match(file.headers.get("Content-Disposition"),/2026-10-16.xlsx/);
+    assert.deepEqual(recipients(Buffer.from(await file.arrayBuffer())),fullNames);
+    assert.equal(exportMarkers.pop()[0],11);
+  }
+  aiOffline=false;
+  rows[1].postalEvidence=evidence;
+  rows[1].grad="71000";
   const last = rows[4];
   const savedLast = {...last};
   Object.assign(last,{grad:"",postalEvidence:"",postalReview:""});
-  const tail = await report();
-  assert.deepEqual((await tail.json()).held.map(h=>h.row),[11]);
-  assert.equal(exportMarkers.pop()[0],7,"never mark a held last row");
+  const tail = await get(true);
+  assert.deepEqual(recipients(Buffer.from(await tail.arrayBuffer())),fullNames);
+  assert.match(tail.headers.get("X-Check-Rows"), /11/);
+  assert.equal(exportMarkers.pop()[0],11,"last row included even with unknown ZIP");
   Object.assign(last,savedLast);
+  rows[1].primalac = "x";
+  const placeholder = await get(true);
+  assert.match(placeholder.headers.get("X-Check-Rows"), /6 \(ime\b/);
+  assert.equal(recipients(Buffer.from(await placeholder.arrayBuffer())).length,fullNames.length);
+  exportMarkers.pop();
+  rows[1].primalac = fullNames[0];
   for (const invalid of ["", "+387 62 123 45", "067 123 456"]) {
     rows[1].brojTelefona = invalid;
     const badPhone = await get(true);
-    assert.equal(badPhone.status, 422);
-    assert.match((await badPhone.json()).error, /Provjeri telefon: Safe Buyer \(red 6\)/);
-    assert.equal(exportMarkers.length, 1, "an invalid phone must not mark any order exported");
+    assert.equal(badPhone.status,200);
+    assert.match(badPhone.headers.get("X-Check-Rows"), /6/);
+    assert.deepEqual(recipients(Buffer.from(await badPhone.arrayBuffer())),fullNames);
+    exportMarkers.pop();
   }
   rows[1].brojTelefona = "067 123 4560";
   rows[1].postalReview = postalStamp(rows[1]);
@@ -294,28 +275,7 @@ async function expectRedirect(run, location) {
   const alreadySent = order(43,"Other Customer","061789123","08/12/2026","2026-12-07T21:02:47Z");
   rows.push(old,alreadySent);
   old.postalReview = "zip3:check:" + postalStamp(old) + ":review4";
-  assert.deepEqual(exportPlan(rows,window).pending,[old],"recover legacy postal holds only");
-  const oldKeys = [exportSelectionKey(old)];
-  old.postalReview = "";
-  old.sheetRowNumber = 44;
-  assert.deepEqual(exportPlan(rows,window).pending,[old],"hold survives postal edits and row moves");
-  for (const status of ["duplicate:test","delivered:test","returned:test","cancelled:test"]) {
-    old.appStatus = status;
-    assert.equal((await report(oldKeys)).status,422);
-  }
-  old.appStatus = "";
-  old.deliveredChecked = true;
-  assert.equal((await report(oldKeys)).status,422);
-  old.deliveredChecked = false;
-  markerError = true;
-  assert.equal((await report(oldKeys)).status,503);
-  assert.deepEqual(exportPlan(rows,window).pending,[old]);
-  markerError = false;
-  const recovered = await report(oldKeys);
-  assert.equal(recovered.status,200);
-  assert.deepEqual(recipients(Buffer.from(await recovered.arrayBuffer())),["Held Customer"]);
-  assert.equal((await report(oldKeys)).status,422);
-  assert.equal((await report([exportSelectionKey(alreadySent)])).status,422);
+  assert.deepEqual(exportPlan(rows,window).carried,[],"no unrelated legacy packages");
   const missed = order(45,"Missed Monday","061896543","14/12/2026","2026-12-13T12:00:00Z");
   rows.push(missed);
   assert.deepEqual(exportPlan(rows,window).pending,[]);
@@ -324,17 +284,51 @@ async function expectRedirect(run, location) {
   const {linkCourierOrder} = require("../src/lib/courier-tracking-store.ts");
   linkCourierOrder(missed,["12345678"],"manual");
   assert.deepEqual(exportPlan(rows,window).pending,[],"a linked parcel cannot be sent again");
-  const carried = order(46,"Earlier Unsent","061789333","14/12/2026","2026-12-13T12:00:00Z");
-  const daily = order(47,"Today Buyer","061789344","15/12/2026","2026-12-14T12:00:00Z");
-  rows.push(carried,daily);
-  const replacement = order(48,"Already Shipped","061789333","15/12/2026","2026-12-14T11:00:00Z");
-  replacement.deliveredChecked = true;
-  rows.push(replacement);
-  const duplicateReport = await (await report()).json();
-  assert.deepEqual(duplicateReport.held.map(h=>h.name),["Earlier Unsent"]);
-  assert.deepEqual(recipients(Buffer.from(duplicateReport.workbook,"base64")),["Today Buyer"]);
-  rows.pop();
-  assert.deepEqual(recipients(Buffer.from(await (await report()).arrayBuffer())),["Today Buyer","Earlier Unsent"]);
+  // Replay a seven-row block: old return, moved already-exported order,
+  // a misspelled routing hub and a manual copy of a held order.
+  const { finishExport } = require("../src/lib/order-exports.ts");
+  const { numberedLocality, intakeZip, textPostalSource } = require("../src/lib/order-postal.ts");
+  const sample = "Test Customer\nBratunac 131\n062 000 123\nTest 6x\nSDS 451\npaketa 2";
+  assert.equal(numberedLocality(sample,"Bratunac"),"Bratunac 131");
+  assert.equal(intakeZip(textPostalSource(sample,"Bratunac",""),"Bratunac 131"),"75420");
+  const today = Array.from({length:7},(_,i)=>order(50+i,"Current Buyer "+i,"06178933"+i,"15/12/2026","2026-12-14T16:00:00Z"));
+  const delivered = today[2], moved = today[4];
+  Object.assign(delivered,{appStatus:"returned:example",deliveredChecked:true,receivedAt:"2026-12-07T12:00:00Z"});
+  moved.receivedAt="2026-12-07T12:00:00Z";
+  finishExport([moved],workday.getOperationalExportWindow(new Date("2026-12-14T07:00:00Z")));
+  for(const [t,city,zip,adresa] of [[today[5],"Donji Vakuf","72270","Komar bb"],[today[6],"Doboj","74213","Velika Bukovica naselje Aerodrom"]]){
+    Object.assign(t,{grad:zip,adresa,postalEvidence:JSON.stringify({city,zip,owner:postalOwner(t.primalac,t.brojTelefona,adresa,t.sourceId)})});
+    t.fingerprint=createOrderFingerprint(t);
+  }
+  const original = {...today[6],sheetRowNumber:79,dateLabel:"14/12/2026",sourceId:"earlier",receivedAt:"2026-12-13T12:00:00Z",brojPaketa:"1.00"};
+  original.fingerprint = createOrderFingerprint(original);
+  rows.push(...today,original);
+  assert.equal((await get(true)).status,409,"surface previous shipments, never a partial file");
+  const plan = exportPlan(rows,window);
+  assert.deepEqual(plan.carried,[],"suppress older equivalent only");
+  assert.equal(plan.cycle.length,7);
+  const repeats = plan.cycle.filter(r=>r.repeatReason);
+  assert.equal(repeats.length,2);
+  assert.throws(()=>planOrderRiskDecisions(plan.cycle,[{...repeats[0],repeatReason:undefined}],"approve"));
+  const decisions = planOrderRiskDecisions(plan.cycle,repeats,"approve");
+  for(const u of decisions) Object.assign(today.find(r=>r.sheetRowNumber===u.sheetRowNumber),{appStatus:u.appStatus,riskReview:u.riskReview,deliveredChecked:false,receivedAt:"2026-12-15T06:50:00Z"});
+  today[6].riskReview="approved:"+today[6].fingerprint;
+  for(let i=0;i<2;i++){
+    const daily = await get(true);
+    assert.equal(daily.status,200);
+    const bytes=Buffer.from(await daily.arrayBuffer());
+    assert.deepEqual(recipients(bytes),today.map(r=>r.primalac));
+    const ws=XLSX.read(bytes).Sheets.Sheet1;
+    assert.equal(ws.C7.v,70225);
+    assert.equal(ws.C8.v,74213);
+  }
+  const late = order(81,"Late Buyer","061890123","14/12/2026","2026-12-13T12:00:00Z");
+  rows.push(late);
+  for(let i=0;i<2;i++){
+    const again = await get(true);
+    assert.equal(again.status,200);
+    assert.deepEqual(recipients(Buffer.from(await again.arrayBuffer())),[...today,late].map(r=>r.primalac));
+  }
   Object.assign(window,workday.getOperationalExportWindow(new Date("2026-12-16T08:30:00Z")));
   assert.deepEqual(exportPlan(rows,window).carried,[],"do not re-send recovered orders tomorrow");
   const { runPostalSweep } = require("../src/lib/postal-worker.ts");

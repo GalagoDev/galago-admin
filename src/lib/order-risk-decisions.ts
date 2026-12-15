@@ -10,6 +10,7 @@ export type OrderRiskReference = {
   fingerprint: string;
   dateLabel: string;
   sourceId?: string;
+  repeatReason?: string;
 };
 
 export function planOrderRiskDecisions(
@@ -28,12 +29,20 @@ export function planOrderRiskDecisions(
     const order = matches.find((candidate) => candidate.sheetRowNumber === reference.sheetRowNumber)
       ?? (matches.length === 1 ? matches[0] : undefined);
     if (!order) throw new Error("Order changed or no longer exists.");
+    if (order.repeatReason !== reference.repeatReason) throw new Error("Shipping history changed.");
     if (selectedRows.has(order.sheetRowNumber)) throw new Error("Order selected more than once.");
     selectedRows.add(order.sheetRowNumber);
 
     let appStatus = order.appStatus;
     let riskReview = "";
-    if (decision === "restore") {
+    if (order.repeatReason && decision === "approve") {
+      appStatus = "";
+      riskReview = `resend:${order.dateLabel}:${order.fingerprint}`;
+    } else if (order.repeatReason && decision === "duplicate") {
+      riskReview = `skip:${order.dateLabel}:${order.fingerprint}`;
+    } else if (decision === "restore" && order.riskReview === `skip:${order.dateLabel}:${order.fingerprint}`) {
+      riskReview = "";
+    } else if (decision === "restore") {
       if ((appStatus !== `duplicate:${order.fingerprint}` && appStatus !== `cancelled:${order.fingerprint}`) || order.deliveredChecked) {
         throw new Error("This order is not marked for exclusion.");
       }
