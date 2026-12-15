@@ -129,11 +129,11 @@ function weightUnit(unit: string | undefined) {
 }
 
 export async function getGalagoPostalAddresses(ids: string[]) {
-  type Address = { city: string; zip: string; address1: string; address2: string | null; countryCodeV2: string };
+  type Address = { city: string; zip: string; countryCodeV2: string };
   const result = new Map<string, Address>();
   if (!ids.length || shopifyConfig().domain !== "wktcnu-i5.myshopify.com") return result;
   const data = await shopifyGraphQl<{ nodes: ({ id: string; shippingAddress: Address | null } | null)[] }>(
-    "query DeliveryLocality($ids:[ID!]!) { nodes(ids:$ids) { ... on Order { id shippingAddress { city zip address1 address2 countryCodeV2 } } } }",
+    "query DeliveryLocality($ids:[ID!]!) { nodes(ids:$ids) { ... on Order { id shippingAddress { city zip countryCodeV2 } } } }",
     { ids: ids.map(id => "gid://shopify/Order/" + id) },
   );
   for (const n of data.nodes) {

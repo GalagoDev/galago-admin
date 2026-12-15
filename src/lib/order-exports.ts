@@ -5,6 +5,7 @@ import { isActiveOrderRow, type SheetOrderRow } from "@/lib/google-sheets";
 import { isOrderInOperationalExportWindow, type getOperationalExportWindow } from "@/lib/order-workday";
 import { isNotForShipping } from "@/lib/order-risk-decisions";
 import { parseSheetDateLabel } from "@/lib/sheet-dates";
+import { postalStamp } from "@/lib/sheet-postal-review";
 
 type Cycle = ReturnType<typeof getOperationalExportWindow>;
 type ExportRecord = { order_key: string; state: "pending" | "excel" | "supplement"; cycle: string };
@@ -46,6 +47,12 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
     if (day < firstTrackedDay || day > currentDay) continue;
     const key = copyKey(row);
     latest.set(key, Math.max(day, latest.get(key) || 0));
+    // An automatic ZIP correction must not revive the original of a moved row.
+    const fixed = /^zip3:fixed:([a-f0-9]{64}):([^:]*)$/.exec(row.postalReview || "");
+    if (fixed && fixed[1] === postalStamp(row)) {
+      const original = copyKey({ ...row, grad: fixed[2] });
+      latest.set(original, Math.max(day, latest.get(original) || 0));
+    }
   }
   for (const row of rows) {
     const day = parseSheetDateLabel(row.dateLabel);

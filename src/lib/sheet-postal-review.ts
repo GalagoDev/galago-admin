@@ -10,8 +10,8 @@ export function postalStamp(row: SheetOrderRow, zip = row.grad) {
 }
 
 export function sheetPostalReview(row: SheetOrderRow) {
-  const source = readPostalSource(row.postalEvidence || "", row.primalac, row.brojTelefona, row.adresa, row.sourceId);
-  const result = inspectPostal(row.grad, source, row.adresa);
+  const source = readPostalSource(row.postalEvidence || "", row.primalac, row.brojTelefona, row.sourceId);
+  const result = inspectPostal(row.grad, source);
   const stamp = postalStamp(row);
   const [tag, status, signature] = (row.postalReview || "").split(":");
   const automated = (tag === "zip2" || tag === "zip3") && signature === stamp ? status : "";
@@ -19,11 +19,8 @@ export function sheetPostalReview(row: SheetOrderRow) {
       && canConfirmPostal(row.grad, source, result.candidates)
       && (!result.routed || result.routed === row.grad)) result.reason = "";
   const street = normalizeBosnianText(row.adresa);
-  // A locality pasted over an originally empty address isn't a street.
-  // Don't block settlement-only routing of the original postal source.
-  const missingStreet = !source && !!row.postalEvidence && !!street &&
-    street === normalizeBosnianText(lookupPlaceByPostalCode(row.grad) || "");
-  if (missingStreet) result.reason = "Nedostaje adresa dostave.";
+  // Report a missing street separately; it is not evidence for or against a ZIP.
+  const missingStreet = !street || street === normalizeBosnianText(source?.city || lookupPlaceByPostalCode(row.grad) || "");
   return { ...result, source, stamp, automated, missingStreet, assessedVersion: signature === stamp ? tag : "" };
 }
 

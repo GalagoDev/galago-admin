@@ -25,16 +25,8 @@ export function pairedSettlement(city: string, zip: string) {
 // Verified against the printed name in the BH Post handbook, p. 214: the PDF text layer reads VIKIDI.
 const printedPlaceKeys: Record<string, string> = { vikici: "vikidi", kosjerovo: "kosijerovo" };
 
-// The historical handbook has a broken capital Ć glyph. Use it only with corroborating
-// municipality and a ZIP that still exists in the current directory, never for a street name.
-export function settlementZip(address: string, municipality: string, printed = "") {
-  // Ilidža municipal street list and KS Official Gazette 9/2015. A street
-  // alone is never enough to infer a suburb from a Sarajevo checkout.
-  const street = norm(address).replace(/^(?:ul|ulica) /, "").replace(/ (?:br )?\d+[a-z]?$/, "");
-  if (["sarajevo", "ilidza"].includes(norm(municipality))) {
-    if (street === "mlinska" && printed === "71210") return printed;
-    if (street === "stari kovaci" && printed === "71212") return printed;
-  }
+// Only parse qualifiers actually written in Grad, never the street or house number.
+function settlementZip(municipality: string, locality = "") {
   const codes = new Set<string>();
   function addPlace(place: string, town: string) {
     const towns = [norm(town), norm(town.replace(/ć/ig,"d"))];
@@ -62,24 +54,22 @@ export function settlementZip(address: string, municipality: string, printed = "
       if (codesForDeliveryPlace(b).length) addPlace(a,b);
     }
   }
-  for (const field of address.split(/[,;\n]/)) {
-    const place = field.trim().replace(/^novo naselje\s+/iu, "").replace(/\s+naselje\s+.+$/iu,"").replace(/\s+b\.?\s*b\.?(?:\s+.*)?$/iu,"")
-      .replace(/\s+(?:br\.?\s*)?\d+[a-z]?(?:\/\d+)?$/iu, "").trim();
-    if (!place || /\d|\b(?:ulica|ul|put|trg|avenija)\b/iu.test(place)) continue;
-    addPlace(place,municipality);
-  }
+  if (locality) addPlace(locality, municipality);
   return codes.size === 1 ? [...codes][0] : "";
 }
 
 // A municipal ZIP can disambiguate same-named villages in different municipalities.
-export function printedSettlement(city: string, printed: string) {
+export function citySettlementZip(city: string, printed: string) {
+  if (codesForDeliveryPlace(city).length) return "";
+  const direct = singleSettlementZip(city) || settlementZip(city);
+  if (direct) return direct;
   const town = lookupPlaceByPostalCode(printed);
-  if (!town || defaultDeliveryZip(town) !== printed || /[\/\d]/.test(city) || codesForDeliveryPlace(city).length) return "";
+  if (!town || defaultDeliveryZip(town) !== printed || /[\/\d]/.test(city)) return "";
   const place = norm(city).replace(/^tomislavgad /, "tomislavgrad ");
   const reversed = place.replace(/^(donja|gornja|donji|gornji) (.+)$/, "$2 $1");
   const prefix = norm(town) + " ";
   const village = place.startsWith(prefix) ? place.slice(prefix.length) : place;
-  return settlementZip(village,town) || (reversed !== place ? settlementZip(reversed,town) : "");
+  return settlementZip(town,village) || (reversed !== place ? settlementZip(town,reversed) : "");
 }
 
 export function defaultDeliveryZip(city: string) {

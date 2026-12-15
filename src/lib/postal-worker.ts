@@ -4,7 +4,6 @@ import { exportPlan } from "@/lib/order-exports";
 import { getOperationalExportWindow, getTargetWorkdayLabel } from "@/lib/order-workday";
 import { needsPostalReview, runPostalBatch } from "@/lib/auto-postal-batch";
 import { POSTAL_BATCH_SIZE } from "@/lib/postal-automation";
-import { deliveryDirectory } from "@/lib/postal-directory";
 
 const MINUTE = 60_000;
 
@@ -20,7 +19,7 @@ export async function runPostalSweep(now = new Date()) {
     .get(lease, start) as {retry_at:number} | undefined;
   if (!claim) return;
   const retry = claim.retry_at <= start;
-  const [rows] = await Promise.all([getOrdersSheetRows({fresh:true}), deliveryDirectory()]);
+  const rows = await getOrdersSheetRows({fresh:true});
   const plan = exportPlan(rows, getOperationalExportWindow(now));
   const target = getTargetWorkdayLabel(now);
   const open = new Set([...plan.pending, ...plan.cycle]);
@@ -28,7 +27,7 @@ export async function runPostalSweep(now = new Date()) {
   let failed = false;
   for (let i = 0; i < selected.length; i += POSTAL_BATCH_SIZE) {
     try {
-      await runPostalBatch(selected.slice(i,i+POSTAL_BATCH_SIZE), rows, retry);
+      await runPostalBatch(selected.slice(i,i+POSTAL_BATCH_SIZE), retry);
     } catch { failed = true; }
   }
   if (failed) throw new Error("Postal sweep incomplete");

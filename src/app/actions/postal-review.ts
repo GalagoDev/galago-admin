@@ -15,7 +15,7 @@ export async function autoPostalAction(exportCycle: boolean) {
     const date = getLatestSheetDateLabel(rows), window = getOperationalExportWindow();
     const plan = exportPlan(rows,window);
     const selected = plan.reviewable.filter(r=>plan.pending.includes(r) || (exportCycle ? plan.cycle.includes(r) : r.dateLabel === date));
-    await runPostalBatch(selected, rows);
+    await runPostalBatch(selected);
     return { ok:true };
   } catch { return { ok:false }; }
 }

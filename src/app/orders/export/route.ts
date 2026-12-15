@@ -6,7 +6,7 @@ import { assessOrderRisks, unresolvedOrderRisks } from "@/lib/order-risk";
 import { getExpressOneReturnRiskContacts } from "@/lib/expressone-returns";
 import { getOperationalExportWindow } from "@/lib/order-workday";
 import { deliveryRefs, exportPlan, finishExport } from "@/lib/order-exports";
-import { addressKey, deliveredAddressIndex, planPostal, pendingPostal } from "@/lib/postal-automation";
+import { planPostal, pendingPostal } from "@/lib/postal-automation";
 import { deliveryDirectory } from "@/lib/postal-directory";
 import { courierZip, deliveryProblem } from "@/lib/postal-validation";
 import { isUsableOrderPhone } from "@/lib/order-phone";
@@ -39,24 +39,21 @@ async function createExport(request: Request, checked = false): Promise<Response
   // Resolve all deterministic corrections in a single pass, independently
   // of the background AI batch size. No external service filters rows.
   let outputRows: SheetOrderRow[] = orders;
-  if (places) {
-    const history = deliveredAddressIndex(rows);
-    const changes = orders.flatMap(row => {
-      if (row.repeatReason || (!pendingPostal(row) && !deliveryProblem(row,places))) return [];
-      const update = planPostal(row,undefined,history.get(addressKey(row)) || new Set(),undefined,places);
-      return update.review.startsWith("zip3:fixed:") && update.zip !== row.grad ? [update] : [];
-    });
-    if (changes.length) {
-      if (!checked) {
-        const count = await persistPostalBatch(changes).catch(() => 0);
-        if (count) return createExport(request,true);
-      }
-      const fixes = new Map(changes.map(u=>[u.number,u]));
-      outputRows = orders.map(row=>{
-        const fix = fixes.get(row.sheetRowNumber);
-        return fix ? {...row,grad:fix.zip,postalReview:fix.review} : row;
-      });
+  const changes = orders.flatMap(row => {
+    if (row.repeatReason || !pendingPostal(row)) return [];
+    const update = planPostal(row, undefined, undefined, places ?? undefined);
+    return update.review.startsWith("zip3:fixed:") && update.zip !== row.grad ? [update] : [];
+  });
+  if (changes.length) {
+    if (!checked) {
+      const count = await persistPostalBatch(changes).catch(() => 0);
+      if (count) return createExport(request,true);
     }
+    const fixes = new Map(changes.map(u=>[u.number,u]));
+    outputRows = orders.map(row=>{
+      const fix = fixes.get(row.sheetRowNumber);
+      return fix ? {...row,grad:fix.zip,postalReview:fix.review,postalEvidence:fix.evidence} : row;
+    });
   }
   const risks = assessOrderRisks(orders, rows, returnedRows, new Date(), getExpressOneReturnRiskContacts(), undefined, plan.carried);
   const unresolvedRisks = unresolvedOrderRisks(risks);

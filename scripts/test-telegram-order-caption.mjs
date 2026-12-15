@@ -94,16 +94,21 @@ assert.ok(inspectPostal("79101",prijedor,"Tomašica bb").reason);
 assert.equal(inspectPostal("75411",{city:"Sapna",zip:"75411"},"Dekići 8, Međeđa").reason,"");
 assert.equal(inspectPostal("71123",{city:"Istočno Sarajevo 1 71123",zip:"71123"}).reason,"");
 assert.ok(inspectPostal("71000",{city:"Istočno Sarajevo 1 71000",zip:"71000"}).reason);
-assert.ok(inspectPostal("71123",{city:"Istočno Sarajevo 1 71123",zip:"71000"}).reason);
+assert.equal(inspectPostal("71123",{city:"Istočno Sarajevo 1 71123",zip:"71000"}).reason,"");
 assert.ok(textPostalSource("Tuzla 75000\nZIP: 71000", "Tuzla", "71000").uncertain);
 assert.ok(textPostalSource("Ulica Sarajevo bb", "Sarajevo", "").uncertain);
 assert.equal(intakeZip(textPostalSource("Ulica Sarajevo bb", "Sarajevo", ""),"Ulica bb"),"");
 assert.equal(intakeZip(textPostalSource("Kupac Primjer 22 Sarajevo 061123456", "Sarajevo", ""),"Primjer 22"),"71000");
-assert.equal(intakeZip(textPostalSource("Tuzla 75000\nZIP: 71000","Tuzla","71000"),"Primjer 1"),"");
-assert.equal(intakeZip({city:"Zvornik",zip:"75413"},"Trnovica 87"),"75413");
+assert.equal(intakeZip(textPostalSource("Tuzla 75000\nZIP: 71000","Tuzla","71000"),"Primjer 1"),"75000");
+assert.equal(intakeZip({city:"Zvornik",zip:"75413"},"Trnovica 87"),"75400");
 assert.equal(intakeZip({city:"Zvornik",zip:""},"Ulica Trnovica 87"),"75400");
 assert.equal(intakeZip(textPostalSource("Grad: Kozarska Dubica", "", "")), "79240");
 
+assert.equal(intakeZip(textPostalSource("Adresa: 71000 Sarajevo\nGrad: Tuzla", "Tuzla", "71000")), "75000");
+assert.equal(intakeZip({city:"Doboj",zip:"74101"}), "74101");
+assert.equal(intakeZip({city:"Doboj",zip:""}), "74000");
+assert.equal(intakeZip({city:"Čelebići",zip:""}), "");
+assert.equal(intakeZip({city:"Čelebići",zip:"88404"}), "88404");
 assert.ok(Object.keys(bosniaPostalCodes).length >= 400);
 
 assert.equal(lookupPlaceByPostalCode("71000"), "Sarajevo");

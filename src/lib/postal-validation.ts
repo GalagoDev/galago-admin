@@ -11,12 +11,14 @@ export function courierZip(row: SheetOrderRow) {
   const check = sheetPostalReview(row);
   const source = check.source;
   if (!check.reason) return row.grad;
-  const zip = source && intakeZip(source,row.adresa);
+  const zip = source && intakeZip(source);
   if (zip) return zip;
+  const fromCity = intakeZip({city:row.grad,zip:""});
+  if (fromCity) return fromCity;
   const explicit = row.grad.match(/\b\d{5}\b/)?.[0];
   if (explicit) return explicit;
   if (source && /^\d{5}$/.test(source.zip)) return source.zip;
-  return intakeZip({city:row.grad,zip:""},row.adresa);
+  return "";
 }
 
 function canonical(value: string) {

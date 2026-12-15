@@ -56,7 +56,7 @@ function normalizeDraft(
   const extracted = parseTelegramArticleAndAmount(order.artikal);
   const modelAmount = cleanup(order.ukupanIznos).match(/\d+(?:[.,]\d{1,2})?/)?.[0]?.replace(",", ".") || "";
   const amount = override.amount || modelAmount || extracted.amount;
-  const grad = intakeZip(postalSource, order.adresa);
+  const grad = intakeZip(postalSource);
   const modelPackageCount = cleanup(order.brojPaketa).match(/^\d{1,2}$/)?.[0] || "";
   const parsedModelPackageCount = Number(modelPackageCount);
   const brojPaketa = parseTelegramPackageCount(sourceText)
@@ -106,7 +106,7 @@ Rules:
 - Intake language is Bosnian/Croatian/Serbian; preserve names and addresses in Latin script.
 - Primalac is the customer full name, not page/admin labels unless it is also the customer name.
 - Copy Broj telefona EXACTLY as written, digit by digit, including the last digit. Do not normalize country prefixes, shorten to a standard length, correct, or guess missing digits. Bosnia numbers may have 9 OR 10 digits including the initial zero. The app handles normalization. If unclear or missing, return an empty string.
-- Copy the exact delivery locality in Grad and any explicitly written delivery ZIP in printedZip. Never supply a code from memory. Keep locality qualifiers, including Istocno, Donja and Gornja.
+- Copy the explicit delivery city in Grad and any explicitly written delivery ZIP in printedZip. Never infer a city from the street or neighbourhood, or supply a code from memory. Keep city qualifiers, including Istocno, Donja and Gornja.
 - Adresa is the street/place/address only, without ZIP/city when separable.
 - Artikal must be the product portion of the final user-provided item text. If an image caption or text below the image is provided separately, treat it as authoritative.
 - "SDS" is an amount marker and must never be included in Artikal. Example: "Komoda serena\nSDS 139" means Artikal="Komoda serena" and ukupanIznos="139".
@@ -187,7 +187,7 @@ async function extractWithOpenAI(input: {
         reasoning_effort: "none",
         max_completion_tokens: 150,
         messages: [{ role: "user", content: [
-          { type: "text", text: "Independently copy the delivery phone (all digits), locality including any qualifiers, and postal code exactly as printed in the delivery address. Never look up or infer any field; use an empty string if missing or unclear." },
+          { type: "text", text: "Independently copy the delivery phone (all digits), city including any qualifiers, and postal code exactly as printed. Do not substitute a street or neighbourhood for a city. Never infer any field; use an empty string if missing or unclear." },
           { type: "image_url", image_url: { url: imageDataUrl(input.imageBytes, input.mimeType), detail: "high" } },
         ] }],
         response_format: zodResponseFormat(z.object({ phone: z.string(), city: z.string(), zip: z.string() }).strict(), "delivery_check"),
@@ -196,10 +196,9 @@ async function extractWithOpenAI(input: {
       if (!phoneCandidatesFromText(sourceText).length) verifyImagePhone(parsed.brojTelefona, checked.phone);
       const cities = [...new Set([postal.city, parsed.grad, checked.city].map(normalizeBosnianText).filter(Boolean))];
       const zips = [...new Set([postal.zip, parsed.printedZip, checked.zip].map(s => s.trim()).filter(Boolean))];
-      const conflict = postal.conflict || cities.length > 1 || zips.length > 1
-        || (!postal.city && normalizeBosnianText(parsed.grad) !== normalizeBosnianText(checked.city))
-        || (!postal.zip && parsed.printedZip.trim() !== checked.zip.trim());
-      postal = { city: postal.city || parsed.grad || checked.city, zip: zips.join(" / "),
+      const conflict = postal.conflict || cities.length > 1
+        || (!postal.city && normalizeBosnianText(parsed.grad) !== normalizeBosnianText(checked.city));
+      postal = { city: postal.city || parsed.grad || checked.city, zip: zips.length === 1 ? zips[0] : "",
         conflict, inline: postal.inline, uncertain: postal.uncertain || conflict };
     }
     const order = normalizeDraft(parsed, artikalOverride, sourceText, Boolean(input.imageBytes), postal);

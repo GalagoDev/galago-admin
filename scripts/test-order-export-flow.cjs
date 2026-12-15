@@ -71,7 +71,7 @@ let aiCalls = 0;
 let aiOffline = false;
 let directoryOffline = false;
 const places = [
-  ["Sarajevo","71000"],["Livno","80101"],["Doborovci","75328"],["Orahova","78406"],
+  ["Donji Vakuf","70220"],["Doboj","74000"],["Gradiška","78400"],["Sarajevo","71000"],["Livno","80101"],["Doborovci","75328"],["Orahova","78406"],
   ["Oborci","70225"],["V. Bukovica","74213"],["Bratunac","75420"],["Laminci","78407"],["Sapna","75411"],["Hrasnica","71212"],["Ilidža","71210"],
 ].map(([name,zip])=>({name,zip}));
 Module._load = function (request, parent, isMain) {
@@ -80,6 +80,7 @@ Module._load = function (request, parent, isMain) {
     aiCalls++;
     if (aiOffline) throw new Error("Test service unavailable");
     const entries = JSON.parse(input.messages[1].content);
+    for (const item of entries) assert.deepEqual(Object.keys(item).sort(),["i","place"],"ZIP spelling review receives no address");
     return {choices:[{message:{content:JSON.stringify({rows:entries.map(({i})=>({i,city:"",quote:""}))})}}]};
   }}}; };
   if (request === "next/navigation") return { redirect };
@@ -100,6 +101,7 @@ Module._load = function (request, parent, isMain) {
         const r = rows.find(r=>r.sheetRowNumber === u.number);
         assert.equal(postalStamp(r),u.before);
         Object.assign(r,{grad:u.zip,postalEvidence:u.evidence,postalReview:u.review});
+        r.fingerprint = createOrderFingerprint(r);
       }
       return updates.length;
     },
@@ -325,8 +327,8 @@ async function expectRedirect(run, location) {
     const bytes=Buffer.from(await daily.arrayBuffer());
     assert.deepEqual(recipients(bytes),today.map(r=>r.primalac));
     const ws=XLSX.read(bytes).Sheets.Sheet1;
-    assert.equal(ws.C7.v,70225);
-    assert.equal(ws.C8.v,74213);
+    assert.equal(ws.C7.v,70220);
+    assert.equal(ws.C8.v,74000);
   }
   const late = order(81,"Late Buyer","061890123","14/12/2026","2026-12-13T12:00:00Z");
   rows.push(late);
@@ -359,7 +361,7 @@ async function expectRedirect(run, location) {
   await Promise.all([runPostalSweep(clock),runPostalSweep(clock)]);
   assert.equal(aiCalls,aiBefore,"clear cases do not need AI");
   for (const [i,r] of sweep.entries()) {
-    assert.equal(r.grad,["75328","78406","78407","75411"][i%4],i.toString());
+    assert.equal(r.grad,["75328","78406","78400","75411"][i%4],i.toString());
     assert.equal(deliveryProblem(r,places),"");
     assert.ok(deliveryProblem(r,[{name:"Unrelated",zip:r.grad}]));
   }
@@ -374,20 +376,20 @@ async function expectRedirect(run, location) {
   const bulk = Array.from({length:200},(_,i)=>({...legacy,sheetRowNumber:100+i, postalReview:"", sourceId:"old:"+i, grad:"80101"}));
   rows.push(...bulk);
   const calls = aiCalls;
-  while (bulk.some(pendingPostal)) await runPostalBatch(bulk,rows);
-  assert.equal(aiCalls-calls,9,"200 legacy addresses reviewed in batches, not one AI request per buyer");
+  while (bulk.some(pendingPostal)) await runPostalBatch(bulk);
+  assert.equal(aiCalls-calls,0,"no AI or street lookup for 200 legacy rows with valid ZIPs");
   assert.ok(bulk.every(r=>sheetPostalReview(r).automated==="kept" && !sheetPostalReview(r).reason));
-  assert.equal(await runPostalBatch(bulk,rows),0,"no repeated calls for unchanged rows");
+  assert.equal(await runPostalBatch(bulk),0,"no repeated calls for unchanged rows");
   const base = {...bulk[0],postalReview:""};
   for (const [city, adresa, printed, expected] of [
-    ["Sarajevo","Mlinska 1","71210","71210"],
-    ["Sarajevo","Stari Kovači 2","71212","71212"],
-    ["Gradiska","Brezik Laminci 3","78411","78407"],
-    ["Gradiška","Brezik Laminci 4","78407","78407"],
+    ["Sarajevo","Mlinska 1","71210","71000"],
+    ["Sarajevo","Stari Kovači 2","71212","71000"],
+    ["Gradiska","Brezik Laminci 3","78411","78400"],
+    ["Gradiška","Brezik Laminci 4","78407","78400"],
   ]) {
     const target = {...base,adresa,grad:printed};
     target.postalEvidence=JSON.stringify({city,zip:printed,owner:postalOwner(target.primalac,target.brojTelefona,adresa,target.sourceId)});
-    const update=planPostal(target,undefined,new Set());
+    const update=planPostal(target,undefined);
     assert.equal(update.zip,expected);
     assert.equal(sheetPostalReview({...target,grad:update.zip,postalReview:update.review}).reason,"",city);
   }
@@ -399,48 +401,58 @@ async function expectRedirect(run, location) {
   assert.ok(sheetPostalReview({...missingStreet,adresa:"Primjer 3",brojTelefona:"061999333"}).reason);
   for (const [city,adresa,grad,printed,expected] of [
     ["Laktasi Kosjerovo","Lijevcanski put 1","","","78255"],
-    ["Gračanica","Lukavica BB Ograđenica","75327","75327","75327"],
-    ["Doboj","Miljkovac, 10","","","74101"],
-    ["zivinice","novo naselje djurdjevik","","","75272"],
+    ["Gračanica","Lukavica BB Ograđenica","75327","75327","75320"],
+    ["Doboj","Miljkovac, 10","","","74000"],
+    ["zivinice","novo naselje djurdjevik","","","75270"],
     ["Kostrc-Orasje","Ulica 1","76276","","76276"],
-    ["Banja Luka","Čokori bb","78000","78000","78202"],
+    ["Banja Luka","Čokori bb","78000","78000","78000"],
   ]) {
     const held = {...base,grad,adresa};
     held.postalEvidence = JSON.stringify({city,zip:printed,uncertain:!printed,owner:postalOwner(held.primalac,held.brojTelefona,adresa,held.sourceId)});
     held.postalReview = "zip3:check:" + postalStamp(held);
     if (pendingPostal(held)) {
-      const update = planPostal(held,undefined,new Set());
+      const update = planPostal(held,undefined);
       Object.assign(held,{grad:update.zip,postalReview:update.review});
     }
     assert.equal(held.grad,expected,city);
     assert.equal(sheetPostalReview(held).reason,"",city);
     assert.equal(pendingPostal(held),false,city);
   }
-  const disputed = {...base,grad:"",adresa:"Miljkovac, 10"};
-  const conflict = planPostal(disputed,{city:"Doboj",zip:"",uncertain:true},new Set(["71000"]));
-  const unresolved = {...disputed,postalEvidence:conflict.evidence,postalReview:conflict.review};
-  assert.ok(sheetPostalReview(unresolved).reason);
-  assert.equal(pendingPostal(unresolved),false,"conflicting history must not loop on export");
-  assert.equal(planPostal({...base,grad:"77000",adresa:"Vikići bb"},undefined,new Set()).zip,"77203");
-  const asciiVillage = {...base,grad:"77000",adresa:"Vikici bb"};
-  asciiVillage.postalReview = "zip2:kept:" + postalStamp(asciiVillage);
-  assert.ok(pendingPostal(asciiVillage),"a previously retained code is rechecked when routing evidence becomes available");
-  assert.equal(planPostal(asciiVillage,undefined,new Set()).zip,"77203");
-  assert.equal(planPostal({...base,grad:"99999"},undefined,new Set(),{city:"Sarajevo",quote:"Invented"}).review.split(":")[1],"check");
-  assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},new Set(),{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
-  assert.equal(planPostal(base,{city:"Gorazdee",zip:""},new Set(),{city:"Goražde",quote:"Gorazdee"}).review.split(":")[1],"check");
-  assert.equal(planPostal(base,{city:"Tuzla",zip:"71000"},new Set()).review.split(":")[1],"check");
-  assert.match(planPostal(base,{city:"Sarajevo",zip:"99999"},new Set(),undefined,places).review,/^zip3:check:/);
-  assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,new Set(),{city:"",quote:""}).review.split(":")[1],"kept");
+  const { courierZip } = require("../src/lib/postal-validation.ts");
+  const cityOnly = {...base,grad:"",adresa:"Miljkovac, 10"};
+  cityOnly.postalEvidence = JSON.stringify({city:"Doboj",zip:"",owner:postalOwner(cityOnly.primalac,cityOnly.brojTelefona,cityOnly.adresa,cityOnly.sourceId)});
+  for(const adresa of ["","Tuzla","Grad: Sarajevo","71000 Sarajevo","Miljkovac 2","Velika Bukovica naselje Aerodrom"]) {
+    const changed = {...cityOnly,adresa};
+    assert.equal(planPostal(changed).zip,"74000",adresa);
+    assert.equal(courierZip(changed),"74000",adresa);
+  }
+  const legacyCity = {...base,grad:"77000",adresa:"Vikici bb"};
+  legacyCity.postalReview = "zip2:kept:" + postalStamp(legacyCity);
+  assert.equal(pendingPostal(legacyCity),false);
+  assert.equal(planPostal(legacyCity).zip,"77000");
+  assert.equal(planPostal({...base,grad:"",adresa:"Grad: Tuzla"}).zip,"","never guess a missing city from the delivery street");
+  assert.equal(planPostal({...base,grad:"Tuzla",adresa:"Miljkovac"}).zip,"75000");
+  const typo = {...cityOnly,sheetRowNumber:510,grad:"Kozarska Dubca",postalEvidence:"",adresa:"Privatna 123"};
+  rows.push(typo);
+  await runPostalBatch([typo]);
+  assert.equal(aiCalls-calls,1);
+  assert.equal(pendingPostal(typo),false);
+  assert.equal(planPostal({...base,grad:"99999"},undefined,{city:"Sarajevo",quote:"Invented"}).review.split(":")[1],"check");
+  assert.equal(planPostal(base,{city:"Kozarska Dubca",zip:""},{city:"Kozarska Dubica",quote:"Kozarska Dubca"}).zip,"79240");
+  assert.equal(planPostal(base,{city:"Gorazdee",zip:""},{city:"Goražde",quote:"Gorazdee"}).zip,"73000");
+  assert.equal(planPostal(base,{city:"Gorazdee",zip:""},{city:"Tuzla",quote:"Gorazdee"}).review.split(":")[1],"check");
+  assert.equal(planPostal(base,{city:"Tuzla",zip:"71000"}).zip,"75000");
+  assert.equal(planPostal(base,{city:"Sarajevo",zip:"99999"},undefined,places).zip,"71000");
+  assert.equal(planPostal({...base,receivedAt:"2026-12-03T12:00:00Z"},undefined,{city:"",quote:""}).review.split(":")[1],"kept");
   const oldCheck = {...base, grad:"", adresa:"Tomasica bb"};
   oldCheck.postalEvidence = JSON.stringify({city:"Prijedor",zip:"",owner:postalOwner(oldCheck.primalac,oldCheck.brojTelefona,oldCheck.adresa,oldCheck.sourceId)});
   oldCheck.postalReview = "zip2:check:" + postalStamp(oldCheck);
   assert.ok(pendingPostal(oldCheck), "reprocess rows held by the old rule");
-  const corrected = planPostal(oldCheck,undefined,new Set());
+  const corrected = planPostal(oldCheck,undefined);
   assert.equal(corrected.zip, "79102");
   assert.equal(sheetPostalReview({...oldCheck,grad:corrected.zip,postalReview:corrected.review}).reason,"");
-  assert.equal(planPostal({...base,grad:"71000",adresa:"Ulica Primjer 45"},undefined,new Set(),{city:"",quote:""}).zip,"71000");
-  assert.equal(planPostal({...base,grad:"79101",adresa:"Tomasica bb"},{city:"Prijedor",zip:"79101"},new Set()).zip, "79102");
+  assert.equal(planPostal({...base,grad:"71000",adresa:"Ulica Primjer 45"},undefined,{city:"",quote:""}).zip,"71000");
+  assert.equal(planPostal({...base,grad:"79101",adresa:"Tomasica bb"},{city:"Prijedor",zip:"79101"}).zip, "79102");
   for (const [city,adresa,grad,zip,expected] of [
     ["Sarajevo","Primjer 12","","","71000"],
     ["Zenica","Primjer 3","72000","","72000"],
@@ -451,20 +463,20 @@ async function expectRedirect(run, location) {
     ["Tomislavgad Mokronoge","br 1","","80240","80249"],
     ["Donja Čadjavica","","","76300","76323"],
     ["Begov Han","Rijeka bb","","","72233"],
-    ["Zvornik","Trnovica 87","75413","75413","75413"],
-    ["Ilijaš","Ljubina br. 15","71385","71385","71385"],
+    ["Zvornik","Trnovica 87","75413","75413","75400"],
+    ["Ilijaš","Ljubina br. 15","71385","71385","71380"],
   ]) {
     const r = {...base,sourceId:"telegram:test",grad,adresa};
     r.postalEvidence = JSON.stringify({city,zip,uncertain:true,owner:postalOwner(r.primalac,r.brojTelefona,adresa,r.sourceId)});
     r.postalReview = "zip3:check:" + postalStamp(r);
-    assert.ok(pendingPostal(r),city);
-    const p = planPostal(r,undefined,new Set());
+    assert.equal(pendingPostal(r),grad!==expected,city);
+    const p = planPostal(r,undefined);
     assert.equal(p.zip,expected,city);
     const checked = {...r,grad:p.zip,postalReview:p.review};
     assert.equal(sheetPostalReview(checked).reason,"",city);
     assert.equal(pendingPostal(checked),false,city);
     r.postalEvidence = JSON.stringify({...JSON.parse(r.postalEvidence),conflict:true});
-    assert.match(planPostal(r,undefined,new Set()).review,/^zip3:check:/,city);
+    assert.match(planPostal(r,undefined).review,/^zip3:check:/,city);
   }
   console.log("Export flow passed: structured errors, review redirect, exact cycle, multi-date approval, exclusion, download control and XLSX output. No live data accessed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => {
