@@ -14,9 +14,17 @@ import { expressOnePhoneSuffix, isUsableOrderPhone } from "@/lib/order-phone";
 import type { SheetOrderRow } from "@/lib/google-sheets";
 import type { OrderRiskAssessment, RiskHistoryEntry } from "@/lib/order-risk";
 import type { CourierOrderState } from "@/lib/courier-status";
+import type { DeliveryScan } from "@/lib/delivery-overview";
 import { CourierOrderDetails } from "@/components/courier-order-details";
 
 const PAGE_SIZE = 25;
+
+function RouteScan({ scan }: { scan: DeliveryScan }) {
+  return <div className="mt-2 text-xs leading-5 tabular-nums">
+    <p className="text-emerald-300">Na dostavi · {scan.at.slice(11, 16)}</p>
+    {scan.numbers.map(number => <p key={number} className="break-words text-neutral-300">{number}</p>)}
+  </div>;
+}
 
 function PhoneWarning({ phone }: { phone: string }) {
   if (isUsableOrderPhone(phone) && !/^3870/.test(phone.replace(/\D/g, ""))) return null;
@@ -241,6 +249,7 @@ export function OrderListClient({
   riskAssessments,
   riskView,
   courierStates,
+  deliveryScans,
 }: {
   orders: SheetOrderRow[];
   allowReturns?: boolean;
@@ -249,6 +258,7 @@ export function OrderListClient({
   riskAssessments?: Record<number, OrderRiskAssessment>;
   riskView?: "export";
   courierStates?: Record<number, CourierOrderState>;
+  deliveryScans?: Record<number, DeliveryScan>;
 }) {
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -268,12 +278,14 @@ export function OrderListClient({
       const risk = riskAssessments?.[order.sheetRowNumber];
       if (showRisksOnly && !risk?.unresolved && !risk?.excluded) return false;
       if (!q) return true;
-      return [order.primalac, order.brojTelefona, order.grad, formatPostalLocation(order.grad), order.adresa, order.artikal, order.dateLabel]
+      const scan = deliveryScans?.[order.sheetRowNumber];
+      return [order.primalac, order.brojTelefona, order.grad, formatPostalLocation(order.grad), order.adresa, order.artikal, order.dateLabel,
+        scan?.id, scan?.numbers.join(" ")]
         .join(" ")
         .toLowerCase()
         .includes(q);
     });
-  }, [orders, query, riskAssessments, showRisksOnly]);
+  }, [orders, query, riskAssessments, showRisksOnly, deliveryScans]);
 
   const visibleOrders = filteredOrders.slice(0, visibleCount);
   const hasAction = allowReturns || allowRestoreToTransit;
@@ -395,6 +407,7 @@ export function OrderListClient({
                     </span>
                   </div>
                 </button>
+                {deliveryScans?.[order.sheetRowNumber] && <RouteScan scan={deliveryScans[order.sheetRowNumber]} />}
                 {courierStates?.[order.sheetRowNumber] ? <CourierOrderDetails state={courierStates[order.sheetRowNumber]} canLink={!order.appStatus && !order.deliveredChecked} /> : null}
 
                 {expanded ? (
@@ -455,6 +468,7 @@ export function OrderListClient({
                   <p className="break-words font-semibold text-white">{order.primalac || "Bez imena"}</p>
                   {risk ? <div className="mt-2"><RiskBadge risk={risk} /></div> : null}
                   <p className="mt-1 text-xs text-neutral-500">{order.dateLabel || "-"}</p>
+                  {deliveryScans?.[order.sheetRowNumber] && <RouteScan scan={deliveryScans[order.sheetRowNumber]} />}
                   {courierStates?.[order.sheetRowNumber] ? <CourierOrderDetails state={courierStates[order.sheetRowNumber]} canLink={!order.appStatus && !order.deliveredChecked} /> : null}
                 </div>
                 <div className="min-w-0"><OrderPhone phone={order.brojTelefona} /><PhoneWarning phone={order.brojTelefona} /></div>

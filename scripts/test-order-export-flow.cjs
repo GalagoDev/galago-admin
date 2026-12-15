@@ -321,6 +321,21 @@ async function expectRedirect(run, location) {
   const decisions = planOrderRiskDecisions(plan.cycle,repeats,"approve");
   for(const u of decisions) Object.assign(today.find(r=>r.sheetRowNumber===u.sheetRowNumber),{appStatus:u.appStatus,riskReview:u.riskReview,deliveredChecked:false,receivedAt:"2026-12-15T06:50:00Z"});
   today[6].riskReview="approved:"+today[6].fingerprint;
+  const beforeMarkers = exportMarkers.length;
+  const beforeLedger = getDb().prepare("SELECT * FROM order_exports").all();
+  const write = XLSX.write;
+  try {
+    XLSX.write = (book, options) => {
+      delete book.Sheets.Sheet1.A5;
+      delete book.Sheets.Sheet1.K5;
+      return write(book, options);
+    };
+    assert.equal((await get(true)).status,503,"never release a file missing a customer");
+    assert.equal(exportMarkers.length,beforeMarkers);
+    assert.deepEqual(getDb().prepare("SELECT * FROM order_exports").all(),beforeLedger);
+  } finally {
+    XLSX.write = write;
+  }
   for(let i=0;i<2;i++){
     const daily = await get(true);
     assert.equal(daily.status,200);

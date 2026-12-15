@@ -1,24 +1,74 @@
 import { isActiveOrderRow, type SheetOrderRow } from "./google-sheets";
-import type { CourierOrderState } from "./courier-status";
-import { parseOrderAmount, roundOrderAmount } from "./order-amount";
+import { courierOrderKey, courierPackageCount, type CourierOrderState } from "./courier-status";
+import type { Shipment } from "./delivery-events";
 
-export const DELIVERY_ESTIMATE_DAYS = 14;
+export type DeliveryScan = { id: string; numbers: string[]; at: string };
 
-export function deliveryOverview(orders: SheetOrderRow[], states: Record<number, CourierOrderState>, now = Date.now()) {
+function outgoingNumber(number: string) {
+  // The barcode includes a leading zero, carrier prefix and two trailing check digits.
+  const tracking = /^070001(\d{8})\d{2}$/.exec(number)?.[1];
+  return tracking ? "001-" + tracking : number;
+}
+
+function onRoute(shipment: Shipment, today: string) {
+  if (shipment.conflict || shipment.stage !== "out" || !shipment.parcels.length) return false;
+  // Collections at a different address (including inbound returns) also get TOUR.
+  // Without an order reference only count our outbound 001 series.
+  return shipment.parcels.every(parcel => {
+    const last = parcel.events.at(-1);
+    return (shipment.link || outgoingNumber(parcel.number).startsWith("001-")) &&
+      parcel.stage === "out" && last?.code === 30 && last.at.slice(0, 10) === today &&
+      !parcel.events.some(event => event.at === last.at && event.code !== 30);
+  });
+}
+
+export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
+  states: Record<number, CourierOrderState>, priorLinks: Record<string, string> = {}, now = Date.now()) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Sarajevo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-  const day = Date.parse(`${today}T00:00:00Z`);
-  const included: SheetOrderRow[] = [], uncertain: SheetOrderRow[] = [], completed: SheetOrderRow[] = [];
-  for (const order of orders.filter(isActiveOrderRow)) {
-    const state = states[order.sheetRowNumber];
-    if (state?.category === "delivered" || state?.category === "returned") { completed.push(order); continue; }
-    const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(order.dateLabel);
-    const date = match ? Date.parse(`${match[3]}-${match[2]}-${match[1]}T00:00:00Z`) : NaN;
-    const age = (day - date) / 86400_000;
-    // Old rows stay in the source; only current courier evidence keeps them in this estimate.
-    const physicallyActive = state?.category === "active" || state?.parcels.some(parcel => parcel.category === "active");
-    if (physicallyActive || (age >= -3 && age <= DELIVERY_ESTIMATE_DAYS)) included.push(order);
-    else uncertain.push(order);
+  const byKey = new Map<string, SheetOrderRow | null>();
+  const byParcel = new Map<string, string | null>();
+  for (const order of orders) {
+    const key = courierOrderKey(order);
+    byKey.set(key, byKey.has(key) ? null : order);
+    for (const parcel of states[order.sheetRowNumber]?.parcels || []) {
+      byParcel.set(parcel.tracking, byParcel.has(parcel.tracking) ? null : key);
+    }
   }
-  const amount = (rows: SheetOrderRow[]) => roundOrderAmount(rows.reduce((sum, row) => sum + parseOrderAmount(row.otkupnina), 0));
-  return { included, uncertain, completed, amount: amount(included), uncertainAmount: amount(uncertain) };
+
+  const candidates = shipments.filter(s => onRoute(s, today)).map(shipment => {
+    const numbers = shipment.parcels.map(p => outgoingNumber(p.number)).sort();
+    const scan = { id: shipment.id, numbers, at: shipment.last };
+    const keys = new Set<string | null>();
+    if (shipment.link) keys.add(shipment.link.order_key);
+    // Never use a customer name, product or a partial parcel number for this join.
+    for (const number of numbers) {
+      const tracking = /^001-(\d{8})$/.exec(number)?.[1];
+      if (tracking && byParcel.has(tracking)) keys.add(byParcel.get(tracking)!);
+    }
+    if (!shipment.ref && priorLinks[shipment.id]) keys.add(priorLinks[shipment.id]);
+    const key = keys.size === 1 ? [...keys][0] : null;
+    const order = key ? byKey.get(key) : null;
+    return { scan, order };
+  });
+
+  const included: SheetOrderRow[] = [], unmatched: DeliveryScan[] = [];
+  const scans: Record<number, DeliveryScan> = {};
+  const used = new Set<number>(), repeated = new Set<number>();
+  for (const { order } of candidates) {
+    if (!order) continue;
+    if (used.has(order.sheetRowNumber)) repeated.add(order.sheetRowNumber);
+    used.add(order.sheetRowNumber);
+  }
+  for (const { scan, order } of candidates) {
+    if (!order || repeated.has(order.sheetRowNumber) || courierPackageCount(order) !== scan.numbers.length) {
+      unmatched.push(scan);
+      continue;
+    }
+    const status = states[order.sheetRowNumber]?.category;
+    if (!isActiveOrderRow(order) || status === "delivered" || status === "returned") continue;
+    included.push(order);
+    scans[order.sheetRowNumber] = scan;
+  }
+  const packages = [...Object.values(scans), ...unmatched].reduce((sum, s) => sum + s.numbers.length, 0);
+  return { included, scans, unmatched, packages, count: included.length + unmatched.length };
 }

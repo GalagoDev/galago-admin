@@ -67,13 +67,18 @@ export function createCourierWorkbook(orders: SheetOrderRow[], refs: string[]) {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Sheet1");
 
-  const range = XLSX.utils.decode_range(worksheet["!ref"] || "A1");
-  if (range.e.r !== orders.length || orders.some((order,i) => worksheet["A"+(i+2)]?.v !== order.primalac)) {
-    throw new Error("Workbook row mismatch");
-  }
-  return XLSX.write(workbook, {
+  const output = XLSX.write(workbook, {
     bookType: "xlsx",
     type: "buffer",
     compression: true,
   });
+  // Check the actual file before the route records any orders as exported.
+  const saved = XLSX.read(output, { type: "buffer" }).Sheets.Sheet1;
+  const range = XLSX.utils.decode_range(saved?.["!ref"] || "A1");
+  if (range.e.r !== orders.length || range.e.c !== EXPORT_HEADERS.length - 1 ||
+      orders.some((order, i) => saved["A"+(i+2)]?.v !== order.primalac ||
+        saved["K"+(i+2)]?.v !== refs[i] || saved["C"+(i+2)]?.v !== worksheet["C"+(i+2)]?.v)) {
+    throw new Error("Workbook row mismatch");
+  }
+  return output;
 }

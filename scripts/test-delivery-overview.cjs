@@ -14,8 +14,22 @@ const order = (id, extra = {}) => ({ rowNumber: id, sheetRowNumber: id + 2, fing
 const rows = [order(1), order(2), order(3), order(4, { brojPaketa: "2" }), order(5, { appStatus: "delivered:old" }),
   order(6, { appStatus: "returned:old" }), order(7, { appStatus: "duplicate:old" }), order(8, { deliveredChecked: true }),
   order(9,{dateLabel:"01/01/2020"}),order(10,{dateLabel:"01/01/2020"}),order(11)];
-const states={12:{category:"active",parcels:[]},13:{category:"delivered",parcels:[]}};
-let fail = false, reads = 0;
+const { courierOrderKey } = require("../src/lib/courier-status.ts");
+const { shipmentsFor } = require("../src/lib/delivery-events.ts");
+const { deliveryOverview } = require("../src/lib/delivery-overview.ts");
+const day = today.split("/").reverse().join("-");
+const states = { 12:{category:"active",parcels:[]}, 13:{category:"delivered",parcels:[]} };
+const event = (id, code, parcel = id, at = day+"T07:00:00") => ({
+  shipment:String(20000000+id), code, parcel:"070001"+(10000000+parcel)+"19", at, ref:"G"+String(id).padStart(18, "0")
+});
+const refs = rows.map((row,i)=>({ref:event(i+1,30).ref,order_key:courierOrderKey(row),expected:Number(row.brojPaketa),ambiguous:0}));
+const history = [
+  event(1,30),event(1,30),event(2,10),event(3,0),event(4,30),event(4,30,40),
+  event(5,30),event(6,30),event(7,30),event(8,30),event(9,30,9,"2020-01-01T07:00:00"),
+  event(10,30),event(11,30),
+];
+const feed = shipmentsFor(history,refs);
+let fail = false, offline = false, reads = 0;
 Module._load = function(request, parent, isMain) {
   if (request === "next/navigation") return { redirect: (location) => { throw new Error(`redirect:${location}`); } };
   if (request === "next/link") return { __esModule: true, default: "a" };
@@ -24,6 +38,11 @@ Module._load = function(request, parent, isMain) {
   if (request === "@/components/delivery-reconciliation") return { DeliveryReconciliation: "delivery-reconciliation" };
   if (request === "@/app/actions/courier") return { refreshCourierStatusesAction: async () => {} };
   if (request === "@/app/actions/auth") return { logoutAction: async () => {} };
+  if (request === "@/lib/delivery-dashboard") return { deliveryDashboard: () => {
+    if (offline) throw Error("inbox unavailable");
+    return feed;
+  }};
+  if (request === "@/components/delivery-refresh") return { DeliveryRefresh: "delivery-refresh" };
   if (request === "@/lib/inventory") return { getInventoryOverview: () => ({ products: [] }) };
   if (request === "@/lib/courier-tracking-store") return { getCourierSyncStatus: () => ({ last_success_at: Date.now(), next_run_at: Date.now() + 86400000 }), courierTrackingSnapshot: () => ({states}) };
   if (request === "@/lib/expressone-settlements") return { getSettlementScanStatus: () => ({ scan: { last_success_at: Date.now(), lease_until: 0 }, latestReportAt: Date.now() }) };
@@ -33,41 +52,51 @@ Module._load = function(request, parent, isMain) {
   return load.call(this, request, parent, isMain);
 };
 const page = require("../src/app/in-transit/page.tsx").default, home = require("../src/app/page.tsx").default;
-function elements(node) {
-  if (node == null || typeof node !== "object") return [];
-  if (Array.isArray(node)) return node.flatMap(elements);
-  return [node, ...elements(node.props?.children)];
-}
-function text(node) {
-  if (node == null || typeof node === "boolean") return "";
-  if (typeof node !== "object") return String(node);
-  return Array.isArray(node) ? node.map(text).join("") : text(node.props?.children);
-}
 (async () => {
-  for (const view of [undefined, "active", "registered", "partial", "review", "delivered", "returned"]) {
-    const result = await page({ searchParams: Promise.resolve({ view }) });
-    assert.equal(result.props.title, "Na dostavi");
-    assert.deepEqual(result.props.orders.map(o => o.sourceId), ["test:1", "test:2", "test:3", "test:4", "test:10"]);
-    assert.equal(result.props.summaryLabels.amount,"Procijenjena otkupnina");
-    assert.match(text(result.props.workflow), /Email izvještaji razduženja:/);
-    assert.match(text(result.props.workflow), /Dnevno u 15:00/);
-    assert.doesNotMatch(text(result.props.workflow), /Procjena uključuje|Iznos nije obračun|Zadnja provjera:|Sljedeća provjera:|Dnevno u 07:15/);
-    assert.match(text(result.props.afterList),/Stariji zapisi bez potvrde: 1/);
-    assert.equal(result.props.courierStates, undefined); assert.equal(result.props.summaryExtra, undefined);
-    assert.equal(result.props.allowReturns, true);
-    assert.ok(!elements(result).some(e => e.type === "nav"), "no category tabs or manual review split");
-  }
+  const render = () => page({ searchParams: Promise.resolve({}) });
+  const result = await render();
+  assert.equal(result.props.title, "Na dostavi");
+  assert.deepEqual(result.props.orders.map(o => o.sourceId).sort(), ["test:1", "test:10", "test:4"]);
+  assert.equal(result.props.delivery.count, 3);
+  assert.equal(result.props.summaryLabels.amount, "Otkupnina");
+  assert.equal(result.props.allowReturns, true);
+  assert.equal(deliveryOverview(rows, feed, states).packages, 4);
   const beforeHome = reads;
   assert.throws(() => home(), /redirect:\/orders/);
-  assert.equal(reads, beforeHome, "retired overview performs no Sheets reads");
-  const {deliveryOverview}=require("../src/lib/delivery-overview.ts");
-  const check=deliveryOverview([order(20,{dateLabel:"02/11/2026"}),order(21,{dateLabel:"18/10/2026"}),order(22,{dateLabel:"17/10/2026"}),order(23,{dateLabel:"bad"})],{},Date.parse("2026-11-01T08:00:00Z"));
-  assert.deepEqual(check.included.map(o=>o.sourceId),["test:20","test:21"],"Monday weekend orders and 14-day boundary are included");
-  assert.deepEqual(check.uncertain.map(o=>o.sourceId),["test:22","test:23"],"old and undated rows are preserved outside the estimate");
-  assert.equal(check.completed.length,0,"age never marks an order delivered");
+  assert.equal(reads, beforeHome);
+
+  const check = (events, extra = {}, links = {}) =>
+    deliveryOverview(rows, shipmentsFor(events,refs),extra,links);
+  for (const code of [0,8,10,20,40,44,50,70,73,80,90,100,130,134,170,260,275,299,441,995,9999]) {
+    const scans = [event(1,code,1,day+"T08:00:00"),event(1,30)];
+    assert.equal(check(scans).count, 0, "later status "+code+" supersedes loading");
+  }
+  assert.equal(check([event(1,30), event(1,10)]).count, 0, "incompatible scans at the same time");
+  assert.equal(check([event(4,30)]).count, 0, "one of two packages");
+  assert.equal(check([event(4,30),event(4,40,40)]).count, 0, "partly delivered");
+  assert.equal(check([event(1,30),event(2,30,1)]).count, 0, "conflicting parcels");
+  const unlinked = { ...event(1,30), ref:"" };
+  assert.equal(check([{...unlinked,parcel:"0700051000000119"}]).count, 0, "inbound collection");
+  const anonymous = check([unlinked]);
+  assert.equal(anonymous.count, 1);
+  assert.equal(anonymous.included.length, 0, "never estimate money from unrelated orders");
+  assert.deepEqual(anonymous.unmatched[0].numbers, ["001-10000001"]);
+  const exact = {3:{category:"active",parcels:[{tracking:"10000001"}]}};
+  assert.equal(check([unlinked],exact).included.length,1);
+  assert.equal(check([unlinked],{}, {[unlinked.shipment]:refs[0].order_key}).included.length,1);
+  assert.equal(check([unlinked],exact,{[unlinked.shipment]:refs[1].order_key}).included.length,0);
+  const midnight = new Date("2026-12-15T23:10:00Z").valueOf();
+  const local = shipmentsFor([event(1,30,1,"2026-12-16T00:01:00")],refs);
+  assert.equal(deliveryOverview(rows,local,{}, {},midnight).count,1);
+  assert.equal(deliveryOverview(rows,local,{}, {},midnight+86400000).count,0);
   fail = true;
-  const unavailable = await page({ searchParams: Promise.resolve({}) });
-  assert.equal(unavailable.props.summaryUnavailable, true, "a failed source read must not show a confirmed zero");
-  assert.ok(reads >= 8);
-  console.log("Delivery estimate passed: new and confirmed active orders, weekend and 14-day boundaries, old records preserved, completed shipments excluded, dashboard alignment and failure state.");
+  const sheetError = await render();
+  assert.equal(sheetError.props.orders.length, 0);
+  assert.ok(sheetError.props.delivery.count > 0, "scans survive a failed Sheets read");
+  fail = false;
+  offline = true;
+  const unavailable = await render();
+  assert.equal(unavailable.props.summaryUnavailable, true, "no estimated totals when inbox unavailable");
+  assert.equal(unavailable.props.orders.length,0);
+  console.log("Delivery overview passed: confirmed outbound TOUR only, shipment totals, terminal scans, exact links, Sarajevo dates and source failures.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

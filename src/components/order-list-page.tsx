@@ -8,6 +8,7 @@ import type { OrderRiskAssessment } from "@/lib/order-risk";
 import { SheetRefreshButton } from "@/components/sheet-refresh-button";
 import type { SheetOrderRow } from "@/lib/google-sheets";
 import type { CourierOrderState } from "@/lib/courier-status";
+import type { DeliveryScan } from "@/lib/delivery-overview";
 
 function ArrowIcon() {
   return (
@@ -35,6 +36,7 @@ export function OrderListPage({
   courierStates,
   summaryUnavailable = false,
   summaryLabels,
+  delivery,
   afterList,
 }: {
   title: string;
@@ -54,6 +56,7 @@ export function OrderListPage({
   courierStates?: Record<number, CourierOrderState>;
   summaryUnavailable?: boolean;
   summaryLabels?: { count: string; amount: string };
+  delivery?: { count: number; scans: Record<number, DeliveryScan> };
   afterList?: ReactNode;
 }) {
   const activeOrders = orders.filter((order) => !isNotForShipping(order.appStatus));
@@ -88,18 +91,18 @@ export function OrderListPage({
         <section className={`mt-5 grid grid-cols-2 gap-3 ${summaryExtra ? "lg:max-w-5xl lg:grid-cols-3" : "lg:max-w-2xl"}`}>
           <article className="rounded-[1.5rem] border border-sky-300/20 bg-[linear-gradient(135deg,rgba(56,189,248,0.22),rgba(56,189,248,0.08))] px-4 py-4 shadow-[0_20px_50px_rgba(56,189,248,0.08)] lg:rounded-lg">
             <p className="text-[12px] font-medium leading-4 text-neutral-200">{summaryLabels?.count || "Ukupno narudžbi"}</p>
-            <p className="mt-4 text-[30px] font-semibold leading-none tracking-tight text-white">{summaryUnavailable ? "-" : activeOrders.length}</p>
+            <p className="mt-4 text-[30px] font-semibold leading-none tracking-tight text-white">{summaryUnavailable ? "-" : delivery?.count ?? activeOrders.length}</p>
           </article>
           <article className="rounded-[1.5rem] border border-emerald-300/20 bg-[linear-gradient(135deg,rgba(16,185,129,0.22),rgba(16,185,129,0.08))] px-4 py-4 shadow-[0_20px_50px_rgba(16,185,129,0.08)] lg:rounded-lg">
             <p className="text-[12px] font-medium leading-4 text-neutral-200">{summaryLabels?.amount || "Ukupno KM"}</p>
-            <p className="mt-4 break-words text-[24px] font-semibold leading-tight tracking-normal text-white lg:text-[30px]">{summaryUnavailable ? "-" : `${new Intl.NumberFormat("bs-BA", { maximumFractionDigits: 2 }).format(totalAmount)} KM`}</p>
+            <p className="mt-4 break-words text-[24px] font-semibold leading-tight tracking-normal text-white lg:text-[30px]">{summaryUnavailable || (delivery?.count && !activeOrders.length) ? "-" : `${new Intl.NumberFormat("bs-BA", { maximumFractionDigits: 2 }).format(totalAmount)} KM`}</p>
           </article>
           {summaryExtra}
         </section>
 
         {workflow}
 
-        <section className="mt-5 rounded-[2rem] border border-white/10 bg-[#111214] p-4 shadow-[0_18px_40px_rgba(0,0,0,0.22)] lg:rounded-lg lg:p-5">
+        {(!delivery || orders.length > 0) && <section className="mt-5 rounded-[2rem] border border-white/10 bg-[#111214] p-4 shadow-[0_18px_40px_rgba(0,0,0,0.22)] lg:rounded-lg lg:p-5">
           <div className="flex items-center justify-between gap-4 px-1 pb-3">
             <div>
               <p className="text-lg font-semibold text-white">{listTitle}</p>
@@ -115,8 +118,9 @@ export function OrderListPage({
             riskAssessments={riskAssessments}
             riskView={riskView}
             courierStates={courierStates}
+            deliveryScans={delivery?.scans}
           />
-        </section>
+        </section>}
         {afterList}
       </div>
     </main>
