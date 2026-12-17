@@ -9,6 +9,7 @@ import {
   Menu,
   Package,
   PackageX,
+  ShoppingCart,
   Truck,
   TriangleAlert,
   X,
@@ -16,6 +17,7 @@ import {
 
 const navigationItems = [
   { href: "/orders", label: "Nove narudžbe", icon: ClipboardList },
+  { href: "/korpe", label: "Korpe", icon: ShoppingCart },
   { href: "/in-transit", label: "Na dostavi", icon: Package },
   { href: "/dostave", label: "Express One", icon: Truck },
   { href: "/returns", label: "Povrati", icon: PackageX },
