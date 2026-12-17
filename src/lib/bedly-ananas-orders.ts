@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getDb } from "@/lib/db";
-import { BEDLY_ANANAS_PRODUCTS, bedlyEan } from "@/lib/bedly-ananas";
+import { BEDLY_ANANAS_PRODUCTS, bedlyEan, pajamaSizes } from "@/lib/bedly-ananas";
 import { getAnanasOrders, getAnanasOrderShipments, type AnanasOrder, type AnanasShipment } from "@/lib/ananas-client";
 
 const POLL_MS = 5 * 60_000;
@@ -9,18 +9,25 @@ const LEASE_MS = 10 * 60_000;
 const ACTIVATED_AT = "2026-10-23T00:00:00.000Z";
 const cancelled = new Set(["CANCELLED", "CANCELLED_BY_JOB", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_MERCHANT", "CANCELLED_BY_EMPLOYEE", "MISSING_ITEMS", "TERMINATED"]);
 const beforeDispatch = new Set(["CREATED", "PENDING", "NOT_READY", "PARTIALLY_CONFIRMED", "CONFIRMED", "PACKING_INITIATED", "PARTIALLY_PACKED", "PACKED", "READY_FOR_COLLECTION"]);
-type Config = (typeof BEDLY_ANANAS_PRODUCTS)[number];
+// Keep each size as a separate order line while the local physical stock row is shared.
+const orderProducts = [
+  ...BEDLY_ANANAS_PRODUCTS.map(p => ({
+    ...p, physicalSku: p.inventorySku,
+    merchantSku: `BEDLY-${p.inventorySku}${p.unitsPerPack > 1 ? `-SET${p.unitsPerPack}` : ""}`,
+  })),
+  ...pajamaSizes.map(size => ({
+    variantId: size.variantId, inventorySku: size.sku, physicalSku: "28",
+    inventoryName: "Bedly šarena pidžama", merchantSku: size.sku, unitsPerPack: 1,
+  })),
+];
+type Config = (typeof orderProducts)[number];
 type StockPlan = { config: Config; units: number; dispatched: boolean; statuses: string[] };
 type Ledger = { inventory_product_id: number; applied_units: number; dispatched: number };
 type SyncState = { activated_at: string; last_attempt_at: string | null; last_success_at: string | null; last_error: string | null };
 
-function merchantSku(config: Config) {
-  return `BEDLY-${config.inventorySku}${config.unitsPerPack > 1 ? `-SET${config.unitsPerPack}` : ""}`;
-}
-
 function match(item: { productEan: string; productSku: string }) {
-  const config = BEDLY_ANANAS_PRODUCTS.find((p) => item.productEan === bedlyEan(p.variantId) || item.productSku === merchantSku(p));
-  if (config && (item.productEan !== bedlyEan(config.variantId) || item.productSku !== merchantSku(config))) {
+  const config = orderProducts.find((p) => item.productEan === bedlyEan(p.variantId) || item.productSku === p.merchantSku);
+  if (config && (item.productEan !== bedlyEan(config.variantId) || item.productSku !== config.merchantSku)) {
     throw new Error("Bedly order SKU/EAN mismatch; inventory unchanged for this order");
   }
   return config;
@@ -84,7 +91,7 @@ export function applyBedlyOrder(orderId: string, plans: StockPlan[], owner: stri
     let movements = 0;
     for (const plan of plans) {
       const config = plan.config;
-      const rows = db.prepare("SELECT id, name, quantity FROM inventory_products WHERE sku = ?").all(config.inventorySku) as Array<{ id: number; name: string; quantity: number }>;
+      const rows = db.prepare("SELECT id, name, quantity FROM inventory_products WHERE sku = ?").all(config.physicalSku) as Array<{ id: number; name: string; quantity: number }>;
       if (rows.length !== 1 || rows[0].name !== config.inventoryName || !Number.isFinite(rows[0].quantity)) throw new Error(`Bedly inventory mapping changed: ${config.inventorySku}`);
       const row = rows[0];
       const previous = db.prepare("SELECT * FROM bedly_ananas_order_stock WHERE order_id = ? AND inventory_sku = ?").get(orderId, config.inventorySku) as Ledger | undefined;
@@ -120,7 +127,7 @@ export function getBedlyOrderSyncStatus() {
     state,
     stale: !state?.last_success_at || Date.now() - Date.parse(state.last_success_at) > 15 * 60_000,
     totals: db.prepare("SELECT COUNT(*) AS orderProducts, COALESCE(SUM(applied_units), 0) AS deductedPhysicalUnits FROM bedly_ananas_order_stock").get(),
-    negativeStock: db.prepare("SELECT sku, quantity FROM inventory_products WHERE sku IN ('16', '17') AND quantity < 0").all(),
+    negativeStock: db.prepare("SELECT sku, quantity FROM inventory_products WHERE sku IN ('16', '17', '28') AND quantity < 0").all(),
   };
 }
 

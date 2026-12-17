@@ -51,10 +51,12 @@ export function parseNaltoStock(raw: string, companyId: string) {
   if (snapshot?.companyId !== companyId || !Array.isArray(snapshot.stocks) || !snapshot.stocks.length) {
     throw new Error("Invalid Nalto warehouse snapshot");
   }
-  const result = new Map<string, number>();
+  const stock = new Map<string, number>();
+  const booked = new Map<string, number>();
   for (const row of snapshot.stocks) {
-    if (!row || typeof row.code !== "string" || !row.code || result.has(row.code)
+    if (!row || typeof row.code !== "string" || !row.code || stock.has(row.code)
       || typeof row.name !== "string" || !Number.isFinite(row.quantity)
+      || !Number.isFinite(row.ananasBooked)
       || !Number.isSafeInteger(Math.trunc(row.quantity))) {
       throw new Error("Invalid or duplicate Nalto stock row");
     }
@@ -62,9 +64,10 @@ export function parseNaltoStock(raw: string, companyId: string) {
     if (expected && expected.toLowerCase() !== row.name.trim().toLowerCase()) {
       throw new Error(`Nalto product identity changed for code ${row.code}`);
     }
-    result.set(row.code, Math.max(0, Math.floor(row.quantity)));
+    stock.set(row.code, Math.max(0, Math.floor(row.quantity)));
+    booked.set(row.code, Math.max(0, Math.floor(row.ananasBooked)));
   }
-  return result;
+  return { stock, booked };
 }
 
 export async function getNaltoStock() {

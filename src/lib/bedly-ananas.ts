@@ -1,4 +1,5 @@
 import { getNaltoStock } from "@/lib/ananas-nalto";
+import { getDb } from "@/lib/db";
 import type { ShopifyProductWebhook } from "@/lib/ananas-types";
 
 // Deliberate allowlist: other Bedly products must never enter Ananas implicitly.
@@ -23,17 +24,17 @@ export const BEDLY_ANANAS_PRODUCTS = [
   },
 ] as const;
 
-// Pajama sizes share Nalto code 28 until separate size allocations are recorded.
+// Import 03, invoice and packing list p. 2. Code 28 received 924 units on 2026-09-04.
 export const BEDLY_ANANAS_PAJAMAS = [
   {
     productId: 15277358416060,
     handle: "bedly-sarena-pidzama-za-djecake",
     merchantSkuPrefix: "BEDLY-28-BOYS",
     variants: [
-      { variantId: 71431312244924, size: "3" },
-      { variantId: 71431312277692, size: "5" },
-      { variantId: 71431312310460, size: "7" },
-      { variantId: 71431312343228, size: "8" },
+      { variantId: 71431312244924, size: "3", received: 120 },
+      { variantId: 71431312277692, size: "5", received: 192 },
+      { variantId: 71431312310460, size: "7", received: 118 },
+      { variantId: 71431312343228, size: "8", received: 43 },
     ],
   },
   {
@@ -41,13 +42,44 @@ export const BEDLY_ANANAS_PAJAMAS = [
     handle: "bedly-sarena-pidzama-za-djevojcice",
     merchantSkuPrefix: "BEDLY-28-GIRLS",
     variants: [
-      { variantId: 71431312375996, size: "3" },
-      { variantId: 71431312408764, size: "5" },
-      { variantId: 71431312441532, size: "7" },
-      { variantId: 71431312474300, size: "8" },
+      { variantId: 71431312375996, size: "3", received: 112 },
+      { variantId: 71431312408764, size: "5", received: 168 },
+      { variantId: 71431312441532, size: "7", received: 126 },
+      { variantId: 71431312474300, size: "8", received: 45 },
     ],
   },
 ] as const;
+
+export const pajamaSizes = BEDLY_ANANAS_PAJAMAS.flatMap(model => model.variants.map(variant => ({
+  sku: `${model.merchantSkuPrefix}-${variant.size}`, variantId: variant.variantId, received: variant.received,
+})));
+
+export function bedlyAvailability(
+  stock: ReadonlyMap<string, number>, booked: ReadonlyMap<string, number>, confirmed: ReadonlyMap<string, number>,
+) {
+  const available = new Map(stock);
+  for (const { inventorySku } of BEDLY_ANANAS_PRODUCTS) {
+    const quantity = stock.get(inventorySku);
+    if (quantity == null) throw new Error(`Missing Nalto stock for ${inventorySku}`);
+    const reserved = Math.max(0, (confirmed.get(inventorySku) ?? 0) - (booked.get(inventorySku) ?? 0));
+    available.set(inventorySku, Math.max(0, quantity - reserved));
+  }
+  const total = stock.get("28");
+  if (total == null) throw new Error("Missing Nalto stock for pajamas");
+  if (pajamaSizes.some(size => stock.has(size.sku))) return available;
+
+  // A confirmed sale identifies the size even after Nalto books it under 28.
+  // For other stock loss the size is unknown. Limit each offer to its guaranteed
+  // minimum until the warehouse reports a size breakdown. Never invent restocks.
+  const received = pajamaSizes.reduce((sum, size) => sum + size.received, 0);
+  const sold = pajamaSizes.reduce((sum, size) => sum + (confirmed.get(size.sku) ?? 0), 0);
+  const matched = Math.min(sold, booked.get("28") ?? 0);
+  const unknown = Math.max(0, received - total - matched);
+  for (const size of pajamaSizes) {
+    available.set(size.sku, Math.max(0, size.received - (confirmed.get(size.sku) ?? 0) - unknown));
+  }
+  return available;
+}
 
 type BedlyProductConfig = (typeof BEDLY_ANANAS_PRODUCTS)[number];
 type BedlyPajamaConfig = (typeof BEDLY_ANANAS_PAJAMAS)[number];
@@ -212,7 +244,11 @@ export async function getBedlyProductsForAnanas() {
   if (process.env.ANANAS_BEDLY_ENABLED?.trim().toLowerCase() === "false") return [];
   const cart = await storefrontJson<{ currency: string }>("/cart.js");
   if (cart.currency !== "BAM") throw new Error(`Bedly storefront currency must be BAM; received ${cart.currency}`);
-  const stock = await getNaltoStock();
+  const warehouse = await getNaltoStock();
+  const deductions = getDb().prepare(`SELECT inventory_sku, SUM(applied_units) AS units
+    FROM bedly_ananas_order_stock GROUP BY inventory_sku`).all() as Array<{ inventory_sku: string; units: number }>;
+  const stock = bedlyAvailability(warehouse.stock, warehouse.booked,
+    new Map(deductions.map(row => [row.inventory_sku, row.units])));
   const products = await Promise.all(BEDLY_ANANAS_PRODUCTS.map(async (config) => {
     const product = await storefrontJson<StorefrontProduct>(`/products/${config.handle}.js`);
     const quantity = stock.get(config.inventorySku);

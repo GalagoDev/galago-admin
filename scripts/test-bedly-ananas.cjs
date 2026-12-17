@@ -18,7 +18,8 @@ const links = new Map();
 const calls = [];
 Module._load = function (request, parent, isMain) {
   if (request === "@/lib/bedly-ananas-orders") return { syncBedlyAnanasOrders: async () => ({}), getBedlyOrderSyncStatus: () => ({}) };
-  if (request === "@/lib/ananas-nalto") return { getNaltoStock: () => naltoStock };
+  if (request === "@/lib/ananas-nalto") return { getNaltoStock: () => ({stock: naltoStock, booked: new Map()}) };
+  if (request === "@/lib/db") return { getDb: () => ({ prepare: () => ({ all: () => [] }) }) };
   if (request === "@/lib/ananas-client") return {
     importAnanasProducts: async (products) => { calls.push({ type: "import", products }); return { id: "test-import" }; },
   };
@@ -131,7 +132,21 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   const yearsMapped = mapShopifyProductToAnanas(bedly.mapBedlyPajamaSource(boys, years, new Map()));
   assert.deepEqual(yearsMapped[0].importProduct.attributes, { Veličina: ["3 godine"] });
   let currency = "BAM";
-  naltoStock = new Map([["16", 295], ["17", 298], ["28", 120]]);
+  naltoStock = new Map([["16", 295], ["17", 298], ["28", 924]]);
+  const current = bedly.bedlyAvailability(naltoStock, new Map(), new Map());
+  assert.deepEqual(bedly.pajamaSizes.map(s => current.get(s.sku)), [120, 192, 118, 43, 112, 168, 126, 45]);
+  const sales = new Map([["BEDLY-28-BOYS-3", 2], ["17", 2]]);
+  const reserved = bedly.bedlyAvailability(naltoStock, new Map(), sales);
+  assert.equal(reserved.get("BEDLY-28-BOYS-3"), 118);
+  assert.equal(reserved.get("17"), 296);
+  const afterBooking = new Map([["16", 295], ["17", 296], ["28", 922]]);
+  const booked = new Map([["17", 2], ["28", 2]]);
+  const posted = bedly.bedlyAvailability(afterBooking, booked, sales);
+  assert.equal(posted.get("BEDLY-28-BOYS-3"), 118);
+  assert.equal(posted.get("17"), 296);
+  assert.equal(posted.get("BEDLY-28-GIRLS-3"), 112);
+  afterBooking.set("28", 921);
+  assert.equal(bedly.bedlyAvailability(afterBooking, booked, sales).get("BEDLY-28-GIRLS-3"), 111);
   global.fetch = async (url) => {
     if (url === "https://bedly.ba/cart.js") return Response.json({ currency });
     const pillow = bedly.BEDLY_ANANAS_PRODUCTS.find((item) => url === `https://bedly.ba/products/${item.handle}.js`);
@@ -153,7 +168,7 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   assert.ok(calls.some((call) => call.type === "import" && call.products[0].name === "Galago"), "Galago still completes when Bedly fails");
   currency = "BAM";
   naltoStock.delete("17");
-  await assert.rejects(() => bedly.getBedlyProductsForAnanas(), /mapping/);
+  await assert.rejects(() => bedly.getBedlyProductsForAnanas(), /Missing Nalto stock for 17/);
   naltoStock.set("17", 298);
   process.env.ANANAS_SYNC_SECRET = "isolated-test-secret";
   const statusRoute = require("../src/app/api/integrations/ananas/status/route.ts");

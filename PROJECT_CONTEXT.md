@@ -69,7 +69,7 @@ It is **not** intended to be the main place where a human manually types orders.
 
 - Galago and Bedly use a read-only snapshot of Nalto Glavno skladište. Quantities come from warehouse movements in thousandths by product code. The bridge reuses the private Nalto connection and runs in both Next.js and the persistent stock worker. The old Bedly ledger is independent and must never be deducted again from Nalto.
 - Galago variants use explicit Nalto codes. Duma shares code 9, capped by tracked color counts and prorated within physical stock. Set inventory is capped by the Shopify set allocation and component availability, with allocated units removed from standalone counts. Imara + Lulu uses internal EAN 2033832602454 when its Shopify barcode is empty.
-- Bedly exports the two pillows and the girls' and boys' pajamas in sizes 3, 5, 7 and 8. Cloud uses two physical units per set. Code 28 is a shared total. No size has sellable stock without a verified size allocation. Do not divide the aggregate evenly. Each variant has a stable internal EAN and merchant SKU.
+- Bedly exports the two pillows and both pajama models. Cloud uses two physical units per set. Import 03 invoice p. 2 and packing list confirm code 28's only receipt of 924 units, sizes 3/5/7/8 in order, boys 120/192/118/43 and girls 112/168/126/45. Each size has a stable internal EAN and SKU. Confirmed Ananas sales reserve the exact size. Match the net Ananas units already posted in Nalto by code to avoid subtracting them twice. For unassigned warehouse losses, limit each size to the guaranteed lower bound until exact allocations are available.
 
 ### Historical Bedly Ananas setup (2026-10-23, superseded by Nalto)
 

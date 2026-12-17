@@ -53,11 +53,15 @@ try {
     }
     $warehouseId = array_key_first($warehouseIds);
     $today = (new DateTimeImmutable('now', new DateTimeZone('Europe/Sarajevo')))->format('Y-m-d');
-    $rows = $query('SELECT w.code,SUM(w.quantity) AS quantity_thousandths
+    $rows = $query('SELECT w.code,SUM(w.quantity) AS quantity_thousandths,
+        SUM(CASE WHEN EXISTS (
+          SELECT 1 FROM sales_context s WHERE s.company_id=w.company_id
+            AND s.document_id=w.document_id AND s.channel=?
+        ) THEN -w.quantity ELSE 0 END) AS ananas_thousandths
         FROM warehouse_inventory w
         JOIN documents d ON d.id=w.document_id AND d.company_id=w.company_id
         WHERE w.company_id=? AND w.warehouse_id=? AND w.warehouse_name=? AND d.doc_date<=?
-        GROUP BY w.code ORDER BY LENGTH(w.code),w.code', [$companyId, $warehouseId, 'Glavno skladište', $today]);
+        GROUP BY w.code ORDER BY LENGTH(w.code),w.code', ['Ananas', $companyId, $warehouseId, 'Glavno skladište', $today]);
 
     $stocks = [];
     foreach ($rows as $row) {
@@ -70,14 +74,15 @@ try {
             throw new RuntimeException('Invalid inventory quantity or duplicate code');
         }
         // Nalto stores three decimal places. Keep negative and fractional balances for caller validation.
-        $stocks[$code] = ['code' => $code, 'name' => null, 'quantity' => ((int)$quantity) / 1000];
+        $stocks[$code] = ['code' => $code, 'name' => null, 'quantity' => ((int)$quantity) / 1000,
+            'ananasBooked' => ((int)$row['ananas_thousandths']) / 1000];
     }
     if (!$stocks || count($stocks) > 5000) {
         throw new RuntimeException('Missing or oversized warehouse inventory');
     }
 
     // Use current Nalto product names, keyed by code rather than the unrelated product ID.
-    $workspace = $query('SELECT payload FROM desktop_workspaces WHERE company_id=?', [$companyId])->fetch();
+    $workspace = $query('SELECT payload FROM desktop_workspaces WHERE company_id=? ORDER BY updated DESC LIMIT 1', [$companyId])->fetch();
     if ($workspace) {
         if (strlen($workspace['payload']) > 32 * 1024 * 1024) {
             throw new RuntimeException('Oversized product snapshot');

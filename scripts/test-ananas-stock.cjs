@@ -31,7 +31,9 @@ stockModule._compile(ts.transpileModule(fs.readFileSync(stockFilename, "utf8"), 
 const { parseNaltoStock, withNaltoStock } = stockModule.exports;
 
 function testNaltoWarehouse() {
-  const parse = stocks => parseNaltoStock(JSON.stringify({ companyId: "test", stocks }), "test");
+  const parse = stocks => parseNaltoStock(JSON.stringify({
+    companyId: "test", stocks: stocks.map(row => ({ ananasBooked: 0, ...row })),
+  }), "test").stock;
   const sango = { code: "41", name: "Ormar Sango", quantity: 84 };
   assert.throws(() => parse([sango, sango]), /duplicate/);
   assert.throws(() => parse([{ ...sango, name: "Other" }]), /identity/);

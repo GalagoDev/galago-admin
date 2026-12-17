@@ -119,6 +119,16 @@ db.prepare("INSERT INTO bedly_ananas_order_state (id, activated_at) VALUES (1, '
   apply(oversold, [shipment(oversold, "CANCELLED", 0)]); assert.equal(stock(ergo), 294);
   process.env.ANANAS_BEDLY_ORDER_SYNC_ENABLED = "false";
   assert.equal((await service.syncBedlyAnanasOrders(true)).skipped, "disabled");
+  db.prepare("INSERT INTO inventory_products (sku, name, normalized_name, unit_cost, quantity, last_import_id) VALUES ('28', 'Bedly šarena pidžama', 'pidzama', 1, 924, 1)").run();
+  const sizes = order("pj", [
+    { productSku: "BEDLY-28-BOYS-3", productEan: "2013122449242", quantity: 1 },
+    { productSku: "BEDLY-28-GIRLS-8", productEan: "2013124743003", quantity: 1 },
+  ]);
+  assert.equal(apply(sizes, [shipment(sizes)]), 2);
+  assert.equal(apply(sizes, [shipment(sizes)]), 0);
+  assert.equal(stock({ inventorySku: "28" }), 922);
+  assert.equal(apply(sizes, [shipment(sizes, "CANCELLED", 0)]), 2);
+  assert.equal(stock({ inventorySku: "28" }), 924);
   // Exercise the actual HTTP adapter, pagination and credential handling without network.
   process.env.ANANAS_CLIENT_ID = "test-client";
   process.env.ANANAS_CLIENT_SECRET = "test-secret";

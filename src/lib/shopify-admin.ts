@@ -252,7 +252,8 @@ export async function getShopifyProductsForAnanas(options: { limitProducts?: num
       nodes.push(node);
     }
     if (!data.productVariants.pageInfo.hasNextPage) {
-      const products = withNaltoStock(groupVariants(nodes), await getNaltoStock());
+      const { stock } = await getNaltoStock();
+      const products = withNaltoStock(groupVariants(nodes), stock);
       return options.limitProducts ? products.slice(0, options.limitProducts) : products;
     }
     const next = data.productVariants.pageInfo.endCursor;
