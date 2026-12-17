@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getNaltoStock } from "@/lib/ananas-nalto";
 import type { ShopifyProductWebhook } from "@/lib/ananas-types";
 
 // Deliberate allowlist: other Bedly products must never enter Ananas implicitly.
@@ -23,20 +23,49 @@ export const BEDLY_ANANAS_PRODUCTS = [
   },
 ] as const;
 
+// Pajama sizes share Nalto code 28 until separate size allocations are recorded.
+export const BEDLY_ANANAS_PAJAMAS = [
+  {
+    productId: 15277358416060,
+    handle: "bedly-sarena-pidzama-za-djecake",
+    merchantSkuPrefix: "BEDLY-28-BOYS",
+    variants: [
+      { variantId: 71431312244924, size: "3" },
+      { variantId: 71431312277692, size: "5" },
+      { variantId: 71431312310460, size: "7" },
+      { variantId: 71431312343228, size: "8" },
+    ],
+  },
+  {
+    productId: 15277358448828,
+    handle: "bedly-sarena-pidzama-za-djevojcice",
+    merchantSkuPrefix: "BEDLY-28-GIRLS",
+    variants: [
+      { variantId: 71431312375996, size: "3" },
+      { variantId: 71431312408764, size: "5" },
+      { variantId: 71431312441532, size: "7" },
+      { variantId: 71431312474300, size: "8" },
+    ],
+  },
+] as const;
+
 type BedlyProductConfig = (typeof BEDLY_ANANAS_PRODUCTS)[number];
+type BedlyPajamaConfig = (typeof BEDLY_ANANAS_PAJAMAS)[number];
+type StorefrontVariant = {
+  id: number;
+  title?: string;
+  price: number;
+  compare_at_price: number | null;
+  weight: number;
+  available: boolean;
+};
 type StorefrontProduct = {
   id: number;
   title: string;
   description: string;
   handle: string;
   images: string[];
-  variants: Array<{
-    id: number;
-    price: number;
-    compare_at_price: number | null;
-    weight: number;
-    available: boolean;
-  }>;
+  variants: StorefrontVariant[];
 };
 type InventoryRow = { sku: string; name: string; quantity: number; active: number };
 
@@ -47,28 +76,36 @@ export function bedlyEan(variantId: number) {
   return `${body}${(10 - sum % 10) % 10}`;
 }
 
+function sourceImages(config: { productId: number; handle: string }, product: StorefrontProduct) {
+  if (product.id !== config.productId || product.handle !== config.handle) {
+    throw new Error(`Bedly product identity changed: ${config.handle}`);
+  }
+  if (!product.title?.trim() || !product.description?.trim() || !product.images?.length) {
+    throw new Error(`Incomplete Bedly catalog: ${config.handle}`);
+  }
+  return product.images.map((url) => url.startsWith("//") ? `https:${url}` : url);
+}
+
+function validatePrice(variant: StorefrontVariant, handle: string) {
+  if (!Number.isInteger(variant.price) || variant.price <= 0) throw new Error(`Invalid Bedly price: ${handle}`);
+  if (variant.compare_at_price != null && (!Number.isInteger(variant.compare_at_price) || variant.compare_at_price < 0)) {
+    throw new Error(`Invalid Bedly compare-at price: ${handle}`);
+  }
+}
+
 export function mapBedlySource(
   config: BedlyProductConfig,
   product: StorefrontProduct,
   inventory: InventoryRow | undefined,
 ): ShopifyProductWebhook {
-  if (product.id !== config.productId || product.handle !== config.handle) {
-    throw new Error(`Bedly product identity changed: ${config.handle}`);
-  }
+  const images = sourceImages(config, product);
   if (!inventory || inventory.sku !== config.inventorySku || inventory.name !== config.inventoryName) {
     throw new Error(`Bedly Lager mapping is missing or ambiguous: ${config.inventorySku}`);
   }
   if (!Number.isFinite(inventory.quantity)) throw new Error(`Invalid Bedly Lager quantity: ${config.inventorySku}`);
   const variant = product.variants.find((item) => item.id === config.variantId);
   if (!variant || product.variants.length !== 1) throw new Error(`Bedly variants changed: ${config.handle}`);
-  if (!Number.isInteger(variant.price) || variant.price <= 0) throw new Error(`Invalid Bedly price: ${config.handle}`);
-  if (variant.compare_at_price != null && (!Number.isInteger(variant.compare_at_price) || variant.compare_at_price < 0)) {
-    throw new Error(`Invalid Bedly compare-at price: ${config.handle}`);
-  }
-  if (!product.title?.trim() || !product.description?.trim() || !product.images?.length) {
-    throw new Error(`Incomplete Bedly catalog: ${config.handle}`);
-  }
-  const images = product.images.map((url) => url.startsWith("//") ? `https:${url}` : url);
+  validatePrice(variant, config.handle);
   const pack = config.unitsPerPack;
   return {
     source_store: "bedly",
@@ -93,12 +130,71 @@ export function mapBedlySource(
       price: variant.price / 100,
       compare_at_price: variant.compare_at_price ? variant.compare_at_price / 100 : null,
       inventory_tracked: true,
-      inventory_quantity: inventory.active === 1 && variant.available
+      inventory_quantity: inventory.active === 1
         ? Math.floor(Math.max(0, inventory.quantity) / pack) : 0,
       weight: variant.weight > 0 ? variant.weight : null,
       weight_unit: "g",
       selected_options: pack > 1 ? [{ name: "Broj komada u pakovanju", value: String(pack) }] : [],
     }],
+  };
+}
+
+export function mapBedlyPajamaSource(
+  config: BedlyPajamaConfig,
+  product: StorefrontProduct,
+  stock: ReadonlyMap<string, number>,
+): ShopifyProductWebhook {
+  const images = sourceImages(config, product);
+  const expectedIds = new Set<number>(config.variants.map((variant) => variant.variantId));
+  if (product.variants.length !== config.variants.length
+    || new Set(product.variants.map((variant) => variant.id)).size !== expectedIds.size
+    || product.variants.some((variant) => !expectedIds.has(variant.id))) {
+    throw new Error(`Bedly variants changed: ${config.handle}`);
+  }
+  const total = stock.get("28") ?? 0;
+  if (!Number.isFinite(total)) throw new Error("Invalid Bedly Nalto quantity: 28");
+  let allocated = 0;
+  for (const model of BEDLY_ANANAS_PAJAMAS) {
+    for (const variant of model.variants) {
+      const sku = `${model.merchantSkuPrefix}-${variant.size}`;
+      const quantity = stock.get(sku) ?? 0;
+      if (!Number.isSafeInteger(quantity) || quantity < 0) throw new Error(`Invalid Bedly size allocation: ${sku}`);
+      allocated += quantity;
+    }
+  }
+  if (allocated > Math.floor(Math.max(0, total))) throw new Error("Bedly size allocations exceed Nalto quantity: 28");
+  return {
+    source_store: "bedly",
+    id: config.productId,
+    title: product.title,
+    body_html: product.description,
+    vendor: "Bedly",
+    product_type: "Dječije pidžame",
+    status: "active",
+    handle: product.handle,
+    image: { src: images[0] },
+    images: images.map((src) => ({ src })),
+    variants: config.variants.map((expected) => {
+      const variant = product.variants.find((item) => item.id === expected.variantId)!;
+      validatePrice(variant, config.handle);
+      const sku = `${config.merchantSkuPrefix}-${expected.size}`;
+      const size = variant.title?.trim() || expected.size;
+      if (!new RegExp(`^${expected.size}(?:\\s|$)`).test(size)) throw new Error(`Bedly size changed: ${sku}`);
+      return {
+        id: variant.id,
+        product_id: config.productId,
+        title: `Veličina ${size}`,
+        sku,
+        barcode: bedlyEan(variant.id),
+        price: variant.price / 100,
+        compare_at_price: variant.compare_at_price ? variant.compare_at_price / 100 : null,
+        inventory_tracked: true,
+        inventory_quantity: stock.get(sku) ?? 0,
+        weight: variant.weight > 0 ? variant.weight : null,
+        weight_unit: "g",
+        selected_options: [{ name: "Veličina", value: size }],
+      };
+    }),
   };
 }
 
@@ -116,12 +212,17 @@ export async function getBedlyProductsForAnanas() {
   if (process.env.ANANAS_BEDLY_ENABLED?.trim().toLowerCase() === "false") return [];
   const cart = await storefrontJson<{ currency: string }>("/cart.js");
   if (cart.currency !== "BAM") throw new Error(`Bedly storefront currency must be BAM; received ${cart.currency}`);
+  const stock = await getNaltoStock();
   const products = await Promise.all(BEDLY_ANANAS_PRODUCTS.map(async (config) => {
     const product = await storefrontJson<StorefrontProduct>(`/products/${config.handle}.js`);
-    const rows = getDb().prepare("SELECT sku, name, quantity, active FROM inventory_products WHERE sku = ?")
-      .all(config.inventorySku) as InventoryRow[];
-    if (rows.length !== 1) throw new Error(`Expected one Bedly Lager row for SKU ${config.inventorySku}`);
-    return mapBedlySource(config, product, rows[0]);
+    const quantity = stock.get(config.inventorySku);
+    return mapBedlySource(config, product, quantity == null ? undefined : {
+      sku: config.inventorySku, name: config.inventoryName, quantity, active: 1,
+    });
   }));
-  return products;
+  const pajamas = await Promise.all(BEDLY_ANANAS_PAJAMAS.map(async (config) => {
+    const product = await storefrontJson<StorefrontProduct>(`/products/${config.handle}.js`);
+    return mapBedlyPajamaSource(config, product, stock);
+  }));
+  return [...products, ...pajamas];
 }

@@ -1,4 +1,4 @@
-import "server-only";
+// Shared by the Next.js server and the standalone Node stock worker.
 import fs from "node:fs";
 import path from "node:path";
 import { ensureStorage } from "@/lib/storage";

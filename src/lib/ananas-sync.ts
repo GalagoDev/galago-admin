@@ -329,8 +329,12 @@ export async function syncShopifyProducts(
   };
 }
 
-export function syncShopifyProductWebhook(product: ShopifyProductWebhook) {
-  return syncShopifyProducts([product]);
+export async function syncShopifyProductWebhook(product: ShopifyProductWebhook) {
+  // Replayed webhooks can contain old Shopify quantities and incomplete sets.
+  const products = await getShopifyProductsForAnanas();
+  const current = products.find(item => item.id === product.id);
+  if (!current) throw new Error(`Active Galago product ${product.id} not found`);
+  return syncShopifyProducts([current]);
 }
 
 export async function syncShopifyInventoryWebhook(payload: ShopifyInventoryWebhook) {
@@ -338,7 +342,12 @@ export async function syncShopifyInventoryWebhook(payload: ShopifyInventoryWebho
   if (!link?.ananas_product_id) {
     throw new Error(`No Ananas product mapping for Shopify inventory item ${payload.inventory_item_id}.`);
   }
-  const stockLevel = Math.max(0, Math.trunc(payload.available || 0));
+  const products = await getShopifyProductsForAnanas();
+  const variant = products.flatMap(product => product.variants || [])
+    .find(item => item.inventory_item_id === payload.inventory_item_id);
+  if (!variant || String(variant.id) !== link.shopify_variant_id || !variant.barcode || variant.barcode !== link.ean
+    || variant.inventory_quantity == null) throw new Error("Nalto stock has no matching Galago variant");
+  const stockLevel = variant.inventory_quantity;
   if (discountLifecycle(link, sarajevoToday()) === "active" && link.discount_type === "CLEARANCE_SALE") {
     markAnanasLinkNeedsAttention(
       link.shopify_variant_id,
@@ -378,7 +387,7 @@ export async function runFullAnanasReconciliation(
   // Finish each source independently: a Bedly outage must not stop Galago sync.
   for (const store of source === "all" ? ["galago", "bedly"] : [source]) {
     try {
-      // Account for confirmed marketplace sales before publishing Admin availability.
+      // Keep the historical order ledger independent of Nalto warehouse balances.
       if (store === "bedly" && options.syncPricesStock !== false) await syncBedlyAnanasOrders(true);
       const products = store === "galago"
         ? await getShopifyProductsForAnanas({ limitProducts })

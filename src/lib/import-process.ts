@@ -1,4 +1,4 @@
-import "server-only";
+// Shared by the Next.js server and the standalone Node stock worker.
 import { execFile, type ExecFileOptions } from "node:child_process";
 
 export function runImportProcess(binary: string, args: string[], options: ExecFileOptions): Promise<string> {

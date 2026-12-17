@@ -157,7 +157,8 @@ export function mapShopifyProductToAnanas(
             ean,
             brand: String(product.vendor || options.defaultBrand || "Galago").trim(),
             gallery: images,
-            parentEan: null,
+            parentEan: product.source_store === "bedly" && product.variants?.[0]?.id !== variant.id
+              ? product.variants?.[0]?.barcode || null : null,
             packageWeightValue: weight,
             packageWeightUnit: "KG",
             basePrice: basePrice as number,

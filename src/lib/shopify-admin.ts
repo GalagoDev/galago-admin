@@ -1,4 +1,5 @@
 import type { AnanasDiscountType, ShopifyProductWebhook, ShopifyVariantInput } from "@/lib/ananas-types";
+import { getNaltoStock, withNaltoStock } from "@/lib/ananas-nalto";
 
 type GraphQlResponse<T> = {
   data?: T;
@@ -250,11 +251,10 @@ export async function getShopifyProductsForAnanas(options: { limitProducts?: num
       seenVariants.add(node.legacyResourceId);
       nodes.push(node);
     }
-    const grouped = groupVariants(nodes);
-    if (options.limitProducts && grouped.length >= options.limitProducts) {
-      return grouped.slice(0, options.limitProducts);
+    if (!data.productVariants.pageInfo.hasNextPage) {
+      const products = withNaltoStock(groupVariants(nodes), await getNaltoStock());
+      return options.limitProducts ? products.slice(0, options.limitProducts) : products;
     }
-    if (!data.productVariants.pageInfo.hasNextPage) return grouped;
     const next = data.productVariants.pageInfo.endCursor;
     if (!next || seenCursors.has(next) || data.productVariants.nodes.length === 0) throw new Error("Incomplete Shopify catalog pagination");
     seenCursors.add(next);

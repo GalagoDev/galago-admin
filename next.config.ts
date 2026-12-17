@@ -3,7 +3,12 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingIncludes: {
-    "/*": ["./scripts/read-nalto-import-payments.php", "./scripts/read-import-invoice.mjs", "./node_modules/pdfjs-dist/legacy/build/pdf*.mjs"],
+    "/*": [
+      "./scripts/read-nalto-import-payments.php",
+      "./scripts/read-nalto-ananas-stock.php",
+      "./scripts/read-import-invoice.mjs",
+      "./node_modules/pdfjs-dist/legacy/build/pdf*.mjs",
+    ],
   },
   experimental: {
     cpus: 1,

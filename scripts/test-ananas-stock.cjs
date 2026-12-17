@@ -13,6 +13,7 @@ const bedlyFilename = path.resolve(__dirname, "../src/lib/bedly-ananas.ts");
 const bedlyModule = new Module(bedlyFilename, module);
 bedlyModule.filename = bedlyFilename;
 bedlyModule.require = request => {
+  if (request === "@/lib/ananas-nalto") return { getNaltoStock() { throw new Error("Unexpected warehouse read"); } };
   if (request === "@/lib/db") return { getDb() { throw new Error("Fixture must not access production database"); } };
   return require(request);
 };
@@ -20,6 +21,38 @@ bedlyModule._compile(ts.transpileModule(fs.readFileSync(bedlyFilename, "utf8"), 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, bedlyFilename);
 const { mapBedlySource, BEDLY_ANANAS_PRODUCTS } = bedlyModule.exports;
+const stockFilename = path.resolve(__dirname, "../src/lib/ananas-nalto.ts");
+const stockModule = new Module(stockFilename, module);
+stockModule.filename = stockFilename;
+stockModule.require = request => request.startsWith("@/") ? {} : require(request);
+stockModule._compile(ts.transpileModule(fs.readFileSync(stockFilename, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, stockFilename);
+const { parseNaltoStock, withNaltoStock } = stockModule.exports;
+
+function testNaltoWarehouse() {
+  const parse = stocks => parseNaltoStock(JSON.stringify({ companyId: "test", stocks }), "test");
+  const sango = { code: "41", name: "Ormar Sango", quantity: 84 };
+  assert.throws(() => parse([sango, sango]), /duplicate/);
+  assert.throws(() => parse([{ ...sango, name: "Other" }]), /identity/);
+  assert.throws(() => parse([{ ...sango, quantity: null }]), /Invalid/);
+  assert.throws(() => parseNaltoStock('{"companyId":"wrong","stocks":[]}', "test"), /Invalid/);
+  const stock = parse([sango, { code: "22", name: "Komoda MARA orah", quantity: -1 }]);
+  assert.equal(stock.get("22"), 0);
+  const inputs = [product(47067298398293, 98), product(42747065204821, 127),
+    product(42747065368661, 96), product(42736368025685, 24), product(42736373923925, 68),
+    product(46673383260245, 4)];
+  inputs[5].variants[0].barcode = null;
+  assert.throws(() => withNaltoStock(inputs, stock), /Missing Nalto/);
+  stock.set("9", 185);
+  stock.set("2", 24);
+  stock.set("18", 68);
+  const rows = withNaltoStock(inputs, stock).map(p => p.variants[0]);
+  assert.equal(rows[0].inventory_quantity, 84);
+  assert.equal(rows[1].inventory_quantity + rows[2].inventory_quantity, 185);
+  assert.deepEqual(rows.slice(3).map(v => v.inventory_quantity), [20, 64, 4]);
+  assert.equal(rows[5].barcode, "2033832602454");
+}
 
 function database() {
   const db = new DatabaseSync(":memory:");
@@ -92,6 +125,7 @@ function harness() {
 }
 
 async function main() {
+  testNaltoWarehouse();
   assert.equal(sixHourSlot(new Date("2026-12-02T05:00:00Z")), "2026-12-02T06");
   assert.equal(sixHourSlot(new Date("2026-07-02T04:00:00Z")), "2026-07-02T06");
   assert.equal(sixHourSlot(new Date("2026-12-01T23:00:00Z")), "2026-12-02T00");

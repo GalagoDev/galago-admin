@@ -65,7 +65,13 @@ It is **not** intended to be the main place where a human manually types orders.
 
 ## Source of truth
 
-### Bedly Ananas integration (2026-10-23)
+### Nalto inventory for Ananas (2026-12-17)
+
+- Galago and Bedly use a read-only snapshot of Nalto Glavno skladište. Quantities come from warehouse movements in thousandths by product code. The bridge reuses the private Nalto connection and runs in both Next.js and the persistent stock worker. The old Bedly ledger is independent and must never be deducted again from Nalto.
+- Galago variants use explicit Nalto codes. Duma shares code 9, capped by tracked color counts and prorated within physical stock. Set inventory is capped by the Shopify set allocation and component availability, with allocated units removed from standalone counts. Imara + Lulu uses internal EAN 2033832602454 when its Shopify barcode is empty.
+- Bedly exports the two pillows and the girls' and boys' pajamas in sizes 3, 5, 7 and 8. Cloud uses two physical units per set. Code 28 is a shared total. No size has sellable stock without a verified size allocation. Do not divide the aggregate evenly. Each variant has a stable internal EAN and merchant SKU.
+
+### Historical Bedly Ananas setup (2026-10-23, superseded by Nalto)
 
 - Ananas production uses the existing Galago merchant account. Bedly is a second catalog source restricted to two pillows; pajamas and blankets are excluded.
 - Bedly prices, descriptions and images come from the documented Shopify Ajax Product API at `bedly.ba`. Each fetch verifies BAM currency. No new Shopify credentials or permissions are needed for this public product data.
