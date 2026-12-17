@@ -61,12 +61,15 @@ function errorText(error) {
 async function runStockSync(runtime, options = {}) {
   const clock = runtime.now || Date.now;
   const started = clock();
-  const slot = sixHourSlot(new Date(started));
+  const thresholdOnly = options.thresholdOnly === true;
+  const slot = thresholdOnly ? "threshold" : sixHourSlot(new Date(started));
   const owner = randomUUID();
   const state = openState(runtime.db);
-  const skipped = state.claim(slot, owner, started, Boolean(options.force));
+  const skipped = state.claim(slot, owner, started, thresholdOnly || Boolean(options.force));
   if (skipped) return { ok: true, skipped, slot };
   const result = { ok: true, slot, startedAt: new Date(started).toISOString(), sources: [], failures: [] };
+  const recordInventory = runtime.db.prepare(`UPDATE ananas_product_links SET last_inventory = ?, last_synced_at = CURRENT_TIMESTAMP,
+    updated_at = CURRENT_TIMESTAMP WHERE shopify_variant_id = ? AND ean = ? AND ananas_product_id = ?`);
   const assertLease = () => {
     if (clock() - started >= DEADLINE_MS) throw new Error("Stock sync exceeded five-minute deadline");
     state.assert(slot, owner, clock());
@@ -81,7 +84,7 @@ async function runStockSync(runtime, options = {}) {
         audit.skipped.push({ reason: "Bedly source is disabled" });
         continue;
       }
-      if (source === "bedly") await runtime.syncBedlyOrders(true);
+      if (source === "bedly" && !thresholdOnly) await runtime.syncBedlyOrders(true);
       const products = await runtime.products(source);
       if (!Array.isArray(products) || (source === "galago" && products.length === 0)) {
         throw new Error("Incomplete or empty source catalog");
@@ -136,19 +139,41 @@ async function runStockSync(runtime, options = {}) {
           audit.failures.push({ variantId: item.shopifyVariantId, error: `Ananas SKU does not match EAN ${product.ean}` });
           continue;
         }
-        const link = runtime.db.prepare("SELECT ean FROM ananas_product_links WHERE shopify_variant_id = ?").get(item.shopifyVariantId);
+        if (thresholdOnly && (!Number.isSafeInteger(remote.stockLevel) || remote.stockLevel < 0)) {
+          audit.failures.push({ variantId: item.shopifyVariantId, error: "Invalid live Ananas stock level" });
+          continue;
+        }
+        const link = runtime.db.prepare("SELECT ean, ananas_product_id, last_inventory FROM ananas_product_links WHERE shopify_variant_id = ?").get(item.shopifyVariantId);
         if (!link || link.ean !== product.ean) {
           audit.failures.push({ variantId: item.shopifyVariantId, error: "Missing or conflicting saved EAN mapping" });
           continue;
         }
         assertLease();
-        runtime.db.prepare(`UPDATE ananas_product_links SET ananas_product_id = ?, merchant_inventory_id = ?,
+        runtime.db.prepare(`UPDATE ananas_product_links SET
+          last_inventory = CASE WHEN ananas_product_id IS ? THEN last_inventory ELSE NULL END,
+          ananas_product_id = ?, merchant_inventory_id = ?,
           updated_at = CURRENT_TIMESTAMP WHERE shopify_variant_id = ? AND ean = ?`)
-          .run(remote.id, remote.id, item.shopifyVariantId, product.ean);
+          .run(remote.id, remote.id, remote.id, item.shopifyVariantId, product.ean);
         audit.linked++;
         if (remote.stockLevel === product.stockLevel) {
+          if (link.last_inventory !== remote.stockLevel || link.ananas_product_id !== remote.id) {
+            recordInventory.run(remote.stockLevel, item.shopifyVariantId, product.ean, remote.id);
+          }
           audit.unchanged++;
           continue;
+        }
+        if (thresholdOnly && product.stockLevel > 0) {
+          const previouslyHeld = link.last_inventory === 0 && link.ananas_product_id === remote.id;
+          if (remote.stockLevel > 0) {
+            // A manual restock also ends our hold. A later marketplace sellout must stay sold out.
+            if (previouslyHeld) recordInventory.run(remote.stockLevel, item.shopifyVariantId, product.ean, remote.id);
+            audit.skipped.push({ variantId: item.shopifyVariantId, reason: "Positive quantity change waits for full sync" });
+            continue;
+          }
+          if (!previouslyHeld) {
+            audit.skipped.push({ variantId: item.shopifyVariantId, reason: "No recorded zero-stock hold for this listing" });
+            continue;
+          }
         }
         updates.push({ item, payload: { id: remote.id, stockLevel: product.stockLevel } });
       }
@@ -171,9 +196,7 @@ async function runStockSync(runtime, options = {}) {
               error: response?.errors?.join("; ") || "Ananas did not confirm the stock update" });
             continue;
           }
-          runtime.db.prepare(`UPDATE ananas_product_links SET last_inventory = ?, last_synced_at = CURRENT_TIMESTAMP,
-            updated_at = CURRENT_TIMESTAMP WHERE shopify_variant_id = ? AND ean = ? AND ananas_product_id = ?`)
-            .run(plan.payload.stockLevel, plan.item.shopifyVariantId, plan.item.importProduct.ean, plan.payload.id);
+          recordInventory.run(plan.payload.stockLevel, plan.item.shopifyVariantId, plan.item.importProduct.ean, plan.payload.id);
           audit.updated.push({ variantId: plan.item.shopifyVariantId, ...plan.payload });
         }
       }
@@ -233,12 +256,14 @@ function loadRuntime(root, options = {}) {
   };
 }
 
-async function main(args = process.argv.slice(2)) {
+async function main(args = process.argv.slice(2), createRuntime = loadRuntime) {
   let root;
   let force = false;
+  let thresholdOnly = false;
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--root") root = args[++index];
     else if (args[index] === "--force") force = true;
+    else if (args[index] === "--threshold") thresholdOnly = true;
     else throw new Error(`Unsupported argument ${args[index]}`);
   }
   if (!root || !path.isAbsolute(root)) throw new Error("--root must name the absolute Hostinger hbuilds directory");
@@ -248,9 +273,14 @@ async function main(args = process.argv.slice(2)) {
   }, DEADLINE_MS);
   timer.unref();
   try {
-    const result = await runStockSync(loadRuntime(root), { force });
+    const runtime = createRuntime(root);
+    let result = await runStockSync(runtime, { thresholdOnly, force });
+    if (!thresholdOnly && !force && result.skipped === "already-succeeded") {
+      result = await runStockSync(runtime, { thresholdOnly: true });
+    }
     console.log(JSON.stringify(result));
     if (!result.ok) process.exitCode = 1;
+    return result;
   } finally {
     clearTimeout(timer);
   }

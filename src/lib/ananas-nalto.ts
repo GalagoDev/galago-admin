@@ -3,6 +3,13 @@ import { getImportPaymentsConfig } from "@/lib/import-payments-config";
 import { runImportProcess } from "@/lib/import-process";
 import type { ShopifyProductWebhook, ShopifyVariantInput } from "@/lib/ananas-types";
 
+// Apply this once to the available physical units of each Ananas offer.
+// Above the cutoff, send the full quantity. Never subtract a second reserve.
+export function ananasStockLevel(units: number) {
+  if (!Number.isSafeInteger(units)) throw new Error("Invalid Ananas inventory quantity");
+  return units > 10 ? units : 0;
+}
+
 // Nalto's product codes and database IDs are different. Validate the code's
 // identity before using it, including the two legacy codes for each duplicate.
 const warehouseNames: Record<string, string> = {
@@ -127,7 +134,7 @@ export function withNaltoStock(products: ShopifyProductWebhook[], snapshot: Read
   for (const variant of variants) {
     const components = bundles[variant.id];
     if (!components) continue;
-    const sets = Math.min(allocationLimit(variant), ...components.map(read));
+    const sets = ananasStockLevel(Math.min(allocationLimit(variant), ...components.map(read)));
     allocated.set(variant.id, sets);
     for (const code of components) remaining.set(code, read(code) - sets);
   }
@@ -156,7 +163,7 @@ export function withNaltoStock(products: ShopifyProductWebhook[], snapshot: Read
         ...variant,
         barcode: variant.id === imaraLulu ? variant.barcode || "2033832602454" : variant.barcode,
         inventory_tracked: true,
-        inventory_quantity: quantity ?? 0,
+        inventory_quantity: ananasStockLevel(quantity ?? 0),
       };
     }),
   }));

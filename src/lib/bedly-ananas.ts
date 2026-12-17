@@ -1,4 +1,4 @@
-import { getNaltoStock } from "@/lib/ananas-nalto";
+import { ananasStockLevel, getNaltoStock } from "@/lib/ananas-nalto";
 import { getDb } from "@/lib/db";
 import type { ShopifyProductWebhook } from "@/lib/ananas-types";
 
@@ -163,7 +163,7 @@ export function mapBedlySource(
       compare_at_price: variant.compare_at_price ? variant.compare_at_price / 100 : null,
       inventory_tracked: true,
       inventory_quantity: inventory.active === 1
-        ? Math.floor(Math.max(0, inventory.quantity) / pack) : 0,
+        ? Math.floor(ananasStockLevel(inventory.quantity) / pack) : 0,
       weight: variant.weight > 0 ? variant.weight : null,
       weight_unit: "g",
       selected_options: pack > 1 ? [{ name: "Broj komada u pakovanju", value: String(pack) }] : [],
@@ -221,7 +221,7 @@ export function mapBedlyPajamaSource(
         price: variant.price / 100,
         compare_at_price: variant.compare_at_price ? variant.compare_at_price / 100 : null,
         inventory_tracked: true,
-        inventory_quantity: stock.get(sku) ?? 0,
+        inventory_quantity: ananasStockLevel(stock.get(sku) ?? 0),
         weight: variant.weight > 0 ? variant.weight : null,
         weight_unit: "g",
         selected_options: [{ name: "Veličina", value: size }],

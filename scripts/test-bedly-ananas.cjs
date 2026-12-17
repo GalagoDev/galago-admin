@@ -18,7 +18,10 @@ const links = new Map();
 const calls = [];
 Module._load = function (request, parent, isMain) {
   if (request === "@/lib/bedly-ananas-orders") return { syncBedlyAnanasOrders: async () => ({}), getBedlyOrderSyncStatus: () => ({}) };
-  if (request === "@/lib/ananas-nalto") return { getNaltoStock: () => ({stock: naltoStock, booked: new Map()}) };
+  if (request === "@/lib/ananas-nalto") return {
+    getNaltoStock: () => ({ stock: naltoStock, booked: new Map() }),
+    ananasStockLevel: require("../src/lib/ananas-nalto.ts").ananasStockLevel,
+  };
   if (request === "@/lib/db") return { getDb: () => ({ prepare: () => ({ all: () => [] }) }) };
   if (request === "@/lib/ananas-client") return {
     importAnanasProducts: async (products) => { calls.push({ type: "import", products }); return { id: "test-import" }; },
@@ -63,6 +66,9 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   assert.equal(mapped(cloud, 297).importProduct.stockLevel, 148, "never offer a partial two-pillow pack");
   assert.equal(mapped(cloud, 1).importProduct.stockLevel, 0);
   assert.equal(mapped(cloud, -1).importProduct.stockLevel, 0);
+  assert.equal(mapped(cloud, 10).importProduct.stockLevel, 0);
+  assert.equal(mapped(cloud, 11).importProduct.stockLevel, 5, "threshold applies to physical pillows before pack division");
+  assert.equal(mapped(cloud, 20).importProduct.stockLevel, 10, "ten two-pillow packs remain available when twenty physical pillows exist");
   assert.equal(c.importProduct.basePrice, 49);
   assert.equal(c.discount, null);
   assert.equal(c.importProduct.vat, 17);
@@ -74,6 +80,9 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   assert.equal(c.importProduct.coverImage, "https://cdn.shopify.com/test.jpg");
   const e = mapped(ergo, 295);
   assert.equal(e.importProduct.stockLevel, 295);
+  assert.equal(mapped(ergo, 9).importProduct.stockLevel, 0);
+  assert.equal(mapped(ergo, 10).importProduct.stockLevel, 0);
+  assert.equal(mapped(ergo, 11).importProduct.stockLevel, 11);
   assert.equal(e.importProduct.basePrice, 98);
   assert.equal(e.discount.discountPrice, 49);
   assert.equal(e.discount.discountPriceCurrency, "BAM");
@@ -91,7 +100,7 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   const inactive = row(cloud, 298); inactive.active = 0;
   assert.equal(bedly.mapBedlySource(cloud, fixture(cloud), inactive).variants[0].inventory_quantity, 0);
   const unavailable = fixture(ergo); unavailable.variants[0].available = false;
-  assert.equal(bedly.mapBedlySource(ergo, unavailable, row(ergo, 9)).variants[0].inventory_quantity, 9,
+  assert.equal(bedly.mapBedlySource(ergo, unavailable, row(ergo, 11)).variants[0].inventory_quantity, 11,
     "Nalto physical stock must not be zeroed by untracked Shopify availability");
   const invalidPrice = fixture(ergo); invalidPrice.variants[0].price = 0;
   assert.throws(() => bedly.mapBedlySource(ergo, invalidPrice, row(ergo, 9)), /price/);
@@ -111,15 +120,19 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
     assert.equal(item.validationErrors.length, 0, "zero inventory must still map for sellout updates");
     assert.equal([...item.importProduct.ean].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10, 0);
   }
-  const allocations = new Map([["28", 12], ["BEDLY-28-BOYS-3", 8], ["BEDLY-28-GIRLS-8", 4]]);
-  assert.deepEqual(pajamas(boys, allocations).map((item) => item.importProduct.stockLevel), [8, 0, 0, 0]);
-  assert.deepEqual(pajamas(girls, allocations).map((item) => item.importProduct.stockLevel), [0, 0, 0, 4]);
-  allocations.set("28", 11);
+  const allocations = new Map([["28", 32], ["BEDLY-28-BOYS-3", 12], ["BEDLY-28-GIRLS-8", 20]]);
+  assert.deepEqual(pajamas(boys, allocations).map((item) => item.importProduct.stockLevel), [12, 0, 0, 0]);
+  assert.deepEqual(pajamas(girls, allocations).map((item) => item.importProduct.stockLevel), [0, 0, 0, 20]);
+  allocations.set("28", 31);
   assert.throws(() => pajamas(boys, allocations), /allocations exceed/);
-  allocations.set("28", 12); allocations.set("BEDLY-28-BOYS-3", -1);
+  allocations.set("28", 32); allocations.set("BEDLY-28-BOYS-3", -1);
   assert.throws(() => pajamas(girls, allocations), /allocation/);
   allocations.set("BEDLY-28-BOYS-3", 1.5);
   assert.throws(() => pajamas(girls, allocations), /allocation/);
+  const lowSizes = new Map([["28", 21], ["BEDLY-28-BOYS-3", 10], ["BEDLY-28-GIRLS-8", 11]]);
+  assert.deepEqual(pajamas(boys, lowSizes).map((item) => item.importProduct.stockLevel), [0, 0, 0, 0]);
+  assert.deepEqual(pajamas(girls, lowSizes).map((item) => item.importProduct.stockLevel), [0, 0, 0, 11]);
+  assert.equal(lowSizes.get("BEDLY-28-BOYS-3"), 10, "display threshold must preserve physical size allocations");
   const changedPajamas = pajamaFixture(boys); changedPajamas.variants[0].id = 123;
   assert.throws(() => bedly.mapBedlyPajamaSource(boys, changedPajamas, new Map()), /variants/);
   const duplicatePajamas = pajamaFixture(boys); duplicatePajamas.variants[0] = duplicatePajamas.variants[1];
@@ -139,6 +152,12 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   const reserved = bedly.bedlyAvailability(naltoStock, new Map(), sales);
   assert.equal(reserved.get("BEDLY-28-BOYS-3"), 118);
   assert.equal(reserved.get("17"), 296);
+  const lowWarehouse = new Map(naltoStock); lowWarehouse.set("16", 11);
+  const lowAvailable = bedly.bedlyAvailability(lowWarehouse, new Map(), new Map([["16", 1]]));
+  assert.equal(lowAvailable.get("16"), 10, "reservation calculation preserves raw available stock");
+  assert.equal(bedly.mapBedlySource(ergo, fixture(ergo), row(ergo, lowAvailable.get("16"))).variants[0].inventory_quantity, 0);
+  assert.equal(lowWarehouse.get("16"), 11, "marketplace threshold must not change Nalto stock");
+  assert.equal(lowAvailable.get("16"), 10, "marketplace threshold must not change reserved availability");
   const afterBooking = new Map([["16", 295], ["17", 296], ["28", 922]]);
   const booked = new Map([["17", 2], ["28", 2]]);
   const posted = bedly.bedlyAvailability(afterBooking, booked, sales);
@@ -183,5 +202,5 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
   assert.equal((await runRoute.POST(new Request("https://admin.example.invalid/run", {
     method: "POST", headers: { "x-integration-secret": "isolated-test-secret" }, body: JSON.stringify({ source: "arbitrary-store" }),
   }))).status, 400);
-  console.log("Bedly Ananas checks passed: pillows, eight pajama sizes, Nalto physical stock, shared-stock allocation safety, BAM/VAT prices, stable IDs and source isolation.");
+  console.log("Bedly Ananas checks passed: physical-unit low-stock threshold, pack division, size allocations, Nalto reservations, BAM/VAT prices, stable IDs and source isolation.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

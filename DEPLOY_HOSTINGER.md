@@ -275,8 +275,8 @@ install -m 600 scripts/run-ananas-stock.cjs /home/u400045597/domains/galago.gala
 ```
 
 In Hostinger Cron Jobs use a custom command, minute `15`, every hour/day/month.
-The worker checks the current six-hour slot and exits without API writes when
-that slot already succeeded. Hourly wakeups also retry a failed slot. No API
+The worker checks the current six-hour slot and performs only the low-stock
+check when that slot already succeeded. Hourly wakeups also retry a failed slot. No API
 credentials belong in the cron command; the worker reads the existing private
 hosting environment file.
 
@@ -289,6 +289,43 @@ Normal successful stock updates therefore run at approximately 00:15, 06:15,
 The worker reports per-source failures, has a process deadline and persistent
 lease, and never marks an unsuccessful update as a completed slot. Ananas
 products awaiting listing are reported separately instead of being imported.
+
+### Nalto low-stock notification
+
+The threshold is applied to Nalto-backed sellable inventory before it enters
+any Ananas catalog, stock or discount flow. At 10 or below an existing offer
+gets stock 0. Above 10 it can resume at its full available quantity. Cloud
+uses physical units before packing. Pajamas use the available units per size.
+The separate `--threshold` worker checks live identity and stock, never publishes
+new products, and shares the full worker's mutual exclusion lock.
+
+Keep the Nalto app and its sibling `ananas-stock` directory outside the public
+web root. Install `scripts/notify-ananas-stock.php` as `ananas-stock/notify.php`.
+Use an owner-only directory and a private `wake.key` containing 32 random bytes
+encoded as 64 lowercase hex characters. The Next.js route reads the same file
+relative to the configured Nalto app. Never commit it or put it in a URL.
+In Nalto's `app/sync_reconcile.php`, retain this second callback at the end of
+`sync_after_commit`, after its existing shutdown handler registration.
+
+```php
+    // Galago-stock-wakeup: isolated callback after the HTTP response and fiscal work.
+    if ($cid === '3458877b-cd21-4bed-b15c-6c91494c6233') {
+        register_shutdown_function(static function () use ($cid) {
+            try {
+                $notify = dirname(__DIR__).'/ananas-stock/notify.php';
+                if (is_file($notify)) require $notify;
+            } catch (Throwable $e) {
+                error_log('Galago stock notification deferred');
+            }
+        });
+    }
+```
+
+The response and fiscal work finish before the notification. A warehouse digest
+is acknowledged locally only on HTTP 204. Unacknowledged changes are retried
+on the next sync. An authenticated wake-up contains no product data. The worker
+reads the warehouse again and only sends stock changes to the verified Ananas
+merchant. Check slot `threshold` in `ananas_stock_cron_runs` after upgrades.
 
 On Hostinger Web Apps, set `ANANAS_INTERNAL_SCHEDULER_ENABLED=true`; the app runs
 the same schedule internally and records one successful run per action/day in

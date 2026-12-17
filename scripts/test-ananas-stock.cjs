@@ -7,13 +7,14 @@ const path = require("node:path");
 const Module = require("node:module");
 const ts = require("typescript");
 const { DatabaseSync } = require("node:sqlite");
-const { runStockSync, sixHourSlot, openState } = require("./run-ananas-stock.cjs");
+const { runStockSync, sixHourSlot, openState, main: runCli } = require("./run-ananas-stock.cjs");
 const { mapShopifyProductToAnanas } = require("../src/lib/ananas-mapping.ts");
 const bedlyFilename = path.resolve(__dirname, "../src/lib/bedly-ananas.ts");
 const bedlyModule = new Module(bedlyFilename, module);
 bedlyModule.filename = bedlyFilename;
 bedlyModule.require = request => {
-  if (request === "@/lib/ananas-nalto") return { getNaltoStock() { throw new Error("Unexpected warehouse read"); } };
+  if (request === "@/lib/ananas-nalto") return { ananasStockLevel: units => stockModule.exports.ananasStockLevel(units),
+    getNaltoStock() { throw new Error("Unexpected warehouse read"); } };
   if (request === "@/lib/db") return { getDb() { throw new Error("Fixture must not access production database"); } };
   return require(request);
 };
@@ -52,8 +53,19 @@ function testNaltoWarehouse() {
   const rows = withNaltoStock(inputs, stock).map(p => p.variants[0]);
   assert.equal(rows[0].inventory_quantity, 84);
   assert.equal(rows[1].inventory_quantity + rows[2].inventory_quantity, 185);
-  assert.deepEqual(rows.slice(3).map(v => v.inventory_quantity), [20, 64, 4]);
+  assert.deepEqual(rows.slice(3).map(v => v.inventory_quantity), [24, 68, 0]);
   assert.equal(rows[5].barcode, "2033832602454");
+  inputs[5].variants[0].inventory_quantity = 11;
+  const allocated = withNaltoStock(inputs, stock).map(p => p.variants[0].inventory_quantity);
+  assert.deepEqual(allocated.slice(3), [13, 57, 11]);
+  stock.set("18", 10);
+  assert.deepEqual(withNaltoStock(inputs, stock).slice(3).map(p => p.variants[0].inventory_quantity), [24, 0, 0]);
+  const mapped = n => withNaltoStock([inputs[0]], new Map([["41", n]]))[0].variants[0].inventory_quantity;
+  assert.deepEqual([16, 11, 10, 8, 0, -1, 11, 17].map(mapped), [16, 11, 0, 0, 0, 0, 11, 17]);
+  const serena = product(42747065991253, 500);
+  assert.equal(withNaltoStock([serena], new Map([["8", 4], ["26", 7]]))[0].variants[0].inventory_quantity, 11);
+  stock.set("9", 20);
+  assert.deepEqual(withNaltoStock(inputs.slice(1,3), stock).map(p => p.variants[0].inventory_quantity), [11, 0]);
 }
 
 function database() {
@@ -93,7 +105,7 @@ function harness() {
     description: "Two comfortable pillows", images: ["https://example.org/cloud.jpg"],
     variants: [{ id: config.variantId, price: 4900, compare_at_price: null, weight: 0, available: true }],
   };
-  let physicalPillows = 8;
+  let physicalPillows = 14;
   const sequence = [];
   const responses = new Map();
   const calls = [];
@@ -106,7 +118,7 @@ function harness() {
         name: config.inventoryName, quantity: physicalPillows, active: 1 })];
     },
     map: p => mapShopifyProductToAnanas(p),
-    syncBedlyOrders: async force => { assert.equal(force, true); sequence.push("bedly-orders"); physicalPillows = 6; },
+    syncBedlyOrders: async force => { assert.equal(force, true); sequence.push("bedly-orders"); physicalPillows = 12; },
     getAnanasProducts: async ({ eans }) => [...responses.values()].filter(row => eans.includes(row.ean)),
     updateAnanasProducts: async payloads => {
       for (const payload of payloads) assert.deepEqual(Object.keys(payload).sort(), ["id", "stockLevel"]);
@@ -122,12 +134,113 @@ function harness() {
   }
   galago.forEach((p, i) => add(p, 101 + i, 7));
   add(mapBedlySource(config, bedlySource, { sku: config.inventorySku,
-    name: config.inventoryName, quantity: physicalPillows, active: 1 }), 103, 4);
+    name: config.inventoryName, quantity: physicalPillows, active: 1 }), 103, 7);
   return { runtime, db, galago, calls, sequence, responses, add };
 }
 
+async function testThresholdSync() {
+  const h = harness();
+  const first = h.galago[0].variants[0];
+  const second = h.galago[1].variants[0];
+  const firstRemote = h.responses.get(first.barcode);
+  const secondRemote = h.responses.get(second.barcode);
+  const last = id => h.db.prepare("SELECT last_inventory FROM ananas_product_links WHERE shopify_variant_id=?").get(String(id)).last_inventory;
+  const check = () => runStockSync(h.runtime, { thresholdOnly: true });
+
+  first.inventory_quantity = 18;
+  assert.equal((await check()).slot, "threshold");
+  assert.deepEqual(h.calls.splice(0), [{ id: 102, stockLevel: 0 }]);
+  assert.equal(last(12), 0);
+  assert.ok(!h.sequence.includes("bedly-orders"), "threshold runs use the saved confirmed-order ledger");
+  secondRemote.stockLevel = 0;
+  firstRemote.stockLevel = 0;
+  second.inventory_quantity = 11;
+  assert.equal((await check()).ok, true);
+  assert.deepEqual(h.calls.splice(0), [{ id: 102, stockLevel: 11 }], "restore only the listing we held");
+  assert.equal(last(12), 11);
+  assert.equal((await check()).ok, true);
+  assert.deepEqual(h.calls.splice(0), [], "newly exhausted live stock is not repeatedly reopened");
+  first.inventory_quantity = 0;
+  await check();
+  assert.equal(last(11), 0, "matched source and marketplace zero establish the hold");
+  first.inventory_quantity = 17;
+  firstRemote.stockLevel = 20;
+  await check();
+  assert.equal(last(11), 20, "a manual positive restock ends the hold");
+  firstRemote.stockLevel = 0;
+  await check();
+  assert.deepEqual(h.calls.splice(0), []);
+
+  firstRemote.stockLevel = null;
+  const invalid = await check();
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.sources[0].failures[0].error, /Invalid live/);
+  assert.deepEqual(h.calls.splice(0), []);
+  firstRemote.stockLevel = 0;
+  h.db.prepare("UPDATE ananas_product_links SET last_inventory=0, ananas_product_id=9999 WHERE shopify_variant_id='11'").run();
+  await check();
+  await check();
+  assert.deepEqual(h.calls.splice(0), [], "a hold for a different Ananas ID cannot reopen this listing");
+  const normal = await runStockSync(h.runtime);
+  assert.equal(normal.ok, true);
+  assert.equal(normal.slot, sixHourSlot(new Date(h.runtime.now())));
+  assert.deepEqual(h.calls.splice(0).map(p => p.id), [101, 102, 103], "full reconciliation still runs in the same six-hour slot");
+  const fallback = await runCli(["--root", "/fixture"], () => h.runtime);
+  assert.equal(fallback.slot, "threshold", "an hourly cron after a successful full run checks threshold crossings");
+  assert.equal((await runCli(["--root", "/fixture", "--force"], () => h.runtime)).slot, normal.slot);
+  assert.equal((await runCli(["--root", "/fixture", "--threshold"], () => h.runtime)).slot, "threshold");
+
+  const busy = harness();
+  const state = openState(busy.db);
+  const now = busy.runtime.now();
+  state.claim(sixHourSlot(new Date(now)), "normal-owner", now, false);
+  assert.equal((await runStockSync(busy.runtime, { thresholdOnly: true })).skipped, "already-running");
+  assert.equal(busy.calls.length, 0);
+}
+
+async function testWakeup() {
+  const { createHmac, randomBytes } = require("node:crypto");
+  const key = randomBytes(32).toString("hex");
+  const filename = path.resolve(__dirname, "../src/app/api/integrations/ananas/nalto-stock/route.ts");
+  const route = new Module(filename, module);
+  let count = 0;
+  let response = { ok: true };
+  route.require = request => {
+    if (request === "node:fs") return { readFileSync: () => key };
+    if (request === "@/lib/storage") return { ensureStorage: () => ({root: "/fixture/storage"}) };
+    if (request === "@/lib/import-payments-config") return { getImportPaymentsConfig: () => ({appPath: "/fixture/app"}) };
+    if (request === "@/lib/import-process") return { runImportProcess: async (command, args) => {
+      count++;
+      assert.deepEqual(args.slice(1), ["/fixture/storage/scripts/run-ananas-stock.cjs", "--root", "/fixture/hbuilds", "--threshold"]);
+      return JSON.stringify(response);
+    } };
+    return require(request);
+  };
+  route._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText, filename);
+  const notify = async (stamp, secret = key) => (await route.exports.POST(new Request("https://example.invalid", {
+    method: "POST", headers: {
+      "x-nalto-time": String(stamp),
+      "x-nalto-signature": createHmac("sha256", secret).update("nalto-stock:" + stamp).digest("hex"),
+    },
+  }))).status;
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(await notify(now - 120), 401);
+  assert.equal(await notify(now, "wrong"), 401);
+  assert.equal(count, 0);
+  assert.equal(await notify(now), 204);
+  response = { ok: true, skipped: "already-running" };
+  assert.equal(await notify(now), 503);
+  response = { ok: false };
+  assert.equal(await notify(now), 503);
+  assert.equal(count, 3);
+}
+
 async function main() {
+  await testWakeup();
   testNaltoWarehouse();
+  await testThresholdSync();
   assert.equal(sixHourSlot(new Date("2026-12-02T05:00:00Z")), "2026-12-02T06");
   assert.equal(sixHourSlot(new Date("2026-07-02T04:00:00Z")), "2026-07-02T06");
   assert.equal(sixHourSlot(new Date("2026-12-01T23:00:00Z")), "2026-12-02T00");
@@ -136,7 +249,7 @@ async function main() {
   const basic = harness();
   const first = await runStockSync(basic.runtime);
   assert.equal(first.ok, true);
-  assert.deepEqual(basic.calls.map(p => p.stockLevel), [4, 0, 3], "Cloud deducts orders before dividing physical pillows into pairs");
+  assert.deepEqual(basic.calls.map(p => p.stockLevel), [4, 0, 6], "Cloud deducts orders before dividing physical pillows into pairs");
   assert.ok(basic.sequence.indexOf("bedly-orders") < basic.sequence.indexOf("read-bedly"));
   const saved = basic.db.prepare("SELECT * FROM ananas_product_links WHERE shopify_variant_id='11'").get();
   assert.equal(saved.last_inventory, 4);
@@ -175,7 +288,7 @@ async function main() {
   const originalProducts = outage.runtime.products;
   outage.runtime.products = async source => { if (source === "galago") throw new Error("Shopify unavailable"); return originalProducts(source); };
   assert.equal((await runStockSync(outage.runtime)).ok, false);
-  assert.deepEqual(outage.calls, [{ id: 103, stockLevel: 3 }]);
+  assert.deepEqual(outage.calls, [{ id: 103, stockLevel: 6 }]);
 
   const missing = harness();
   missing.galago.push(product(13, 8, null));
