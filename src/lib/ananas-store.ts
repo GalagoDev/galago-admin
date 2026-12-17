@@ -136,8 +136,15 @@ export function upsertAnanasProductLink(input: {
         shopify_inventory_item_id = excluded.shopify_inventory_item_id,
         ean = excluded.ean,
         sku = excluded.sku,
+        -- If a pending listing is put on hold, retain its receipt for audit.
+        -- Let it enter the next catalog batch after restocking if still unlisted.
+        last_catalog_hash = CASE
+          WHEN excluded.sync_status = 'waiting_stock' AND ananas_product_links.ananas_product_id IS NULL THEN NULL
+          ELSE ananas_product_links.last_catalog_hash
+        END,
         sync_status = CASE
           WHEN excluded.last_error IS NOT NULL THEN excluded.sync_status
+          WHEN excluded.sync_status = 'waiting_stock' AND ananas_product_links.ananas_product_id IS NULL THEN 'waiting_stock'
           WHEN ananas_product_links.ananas_product_id IS NULL
                AND ananas_product_links.catalog_submitted_at IS NOT NULL THEN 'pending_listing'
           ELSE excluded.sync_status
@@ -211,7 +218,6 @@ export function clearAnanasDiscount(variantId: string) {
 
 export function markAnanasLinkSynced(input: {
   variantId: string;
-  catalogHash?: string;
   inventory?: number;
   basePrice?: number;
   discountPrice?: number | null;
@@ -222,10 +228,6 @@ export function markAnanasLinkSynced(input: {
 }) {
   const fields = ["sync_status = 'synced'", "last_error = NULL", "last_synced_at = CURRENT_TIMESTAMP", "updated_at = CURRENT_TIMESTAMP"];
   const values: Array<string | number | null> = [];
-  if (input.catalogHash !== undefined) {
-    fields.push("last_catalog_hash = ?");
-    values.push(input.catalogHash);
-  }
   if (input.inventory !== undefined) {
     fields.push("last_inventory = ?");
     values.push(input.inventory);

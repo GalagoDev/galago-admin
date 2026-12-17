@@ -108,7 +108,7 @@ const pajamas = (config, stock = new Map([["28", 120]])) => mapShopifyProductToA
     assert.equal(item.discount.discountPriceCurrency, "BAM");
     assert.match(item.importProduct.name, /Veličina [3578]$/);
     assert.match(item.importProduct.sku, /^BEDLY-28-(BOYS|GIRLS)-[3578]$/);
-    assert.equal(item.validationErrors.length, 0, "zero inventory is valid for catalog import");
+    assert.equal(item.validationErrors.length, 0, "zero inventory must still map for sellout updates");
     assert.equal([...item.importProduct.ean].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0) % 10, 0);
   }
   const allocations = new Map([["28", 12], ["BEDLY-28-BOYS-3", 8], ["BEDLY-28-GIRLS-8", 4]]);

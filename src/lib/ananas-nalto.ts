@@ -151,7 +151,7 @@ export function withNaltoStock(products: ShopifyProductWebhook[], snapshot: Read
     variants: product.variants?.map(variant => {
       const codes = singleItems[variant.id];
       const quantity = codes ? codes.reduce((sum, code) => sum + read(code), 0) : allocated.get(variant.id);
-      // New items without an approved Nalto match can enter listing at zero stock.
+      // Unmapped items stay out of catalog submissions until Nalto confirms stock.
       return {
         ...variant,
         barcode: variant.id === imaraLulu ? variant.barcode || "2033832602454" : variant.barcode,

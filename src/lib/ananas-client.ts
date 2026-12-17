@@ -106,6 +106,9 @@ async function ananasRequest<T>(method: string, path: string, body?: unknown) {
 
 export function importAnanasProducts(products: AnanasProductImport[]) {
   if (!products.length) return Promise.resolve(null);
+  if (products.some(product => !Number.isSafeInteger(product.stockLevel) || product.stockLevel <= 0)) {
+    throw new Error("Ananas catalog import requires positive stock for every variant");
+  }
   return ananasRequest<{ id: string }>("POST", "/product/api/v1/merchant-integration/import", products);
 }
 

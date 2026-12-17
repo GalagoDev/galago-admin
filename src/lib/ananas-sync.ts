@@ -27,6 +27,7 @@ import {
 } from "@/lib/ananas-store";
 import type {
   AnanasProductImport,
+  AnanasProductUpdate,
   MappedAnanasVariant,
   ShopifyInventoryWebhook,
   ShopifyProductWebhook,
@@ -114,13 +115,16 @@ export async function syncShopifyProducts(
       shopifyInventoryItemId: item.shopifyInventoryItemId,
       ean: item.importProduct?.ean || null,
       sku: item.importProduct?.sku || null,
-      status: item.importProduct ? (item.validationErrors.length ? "needs_attention" : "pending") : "error",
+      status: !item.importProduct ? "error" : item.validationErrors.length ? "needs_attention"
+        : item.importProduct.stockLevel === 0 ? "waiting_stock" : "pending",
       error: item.validationErrors.join("; ") || null,
     });
   }
 
   const importItems = options.submitCatalog === false ? [] : mapped.filter((item) => {
-    if (!item.importProduct) return false;
+    // Only sellable variants belong in the catalog. Keep zeroes in the stock flow
+    // so existing offers can be taken off sale when the final unit sells.
+    if (!item.importProduct || item.importProduct.stockLevel <= 0) return false;
     const link = getAnanasLinkByVariantId(item.shopifyVariantId);
     return link?.last_catalog_hash !== catalogHash(item.importProduct);
   });
@@ -160,15 +164,11 @@ export async function syncShopifyProducts(
     const link = getAnanasLinkByVariantId(item.shopifyVariantId);
     if (!link?.ananas_product_id) return [];
     const lifecycle = discountLifecycle(link, today);
-    const priceChanged = link.last_base_price !== item.importProduct.basePrice;
+    const inStock = item.importProduct.stockLevel > 0;
+    const priceChanged = inStock && link.last_base_price !== item.importProduct.basePrice;
     const stockChanged = link.last_inventory !== item.importProduct.stockLevel;
-    const update = { id: link.ananas_product_id, sku: item.importProduct.sku } as {
-      id: number;
-      sku: string;
-      basePrice?: number;
-      vat?: number;
-      stockLevel?: number;
-    };
+    const update: AnanasProductUpdate = { id: link.ananas_product_id };
+    if (inStock) update.sku = item.importProduct.sku;
 
     if (priceChanged) {
       if (lifecycle === "active") {
@@ -217,11 +217,8 @@ export async function syncShopifyProducts(
     if (!link?.merchant_inventory_id) continue;
     const lifecycle = discountLifecycle(link, today);
 
-    if (options.syncDiscounts === false) {
-      markAnanasLinkSynced({
-        variantId: item.shopifyVariantId,
-        catalogHash: catalogHash(item.importProduct),
-      });
+    if (options.syncDiscounts === false || item.importProduct.stockLevel === 0) {
+      markAnanasLinkSynced({ variantId: item.shopifyVariantId });
       const failure = failures.get(item.shopifyVariantId);
       const itemWarnings = warnings.get(item.shopifyVariantId) || [];
       if (failure) markAnanasLinkError(item.shopifyVariantId, failure);
@@ -310,10 +307,7 @@ export async function syncShopifyProducts(
       }
     }
 
-    markAnanasLinkSynced({
-      variantId: item.shopifyVariantId,
-      catalogHash: catalogHash(item.importProduct),
-    });
+    markAnanasLinkSynced({ variantId: item.shopifyVariantId });
     const failure = failures.get(item.shopifyVariantId);
     const itemWarnings = warnings.get(item.shopifyVariantId) || [];
     if (failure) markAnanasLinkError(item.shopifyVariantId, failure);
