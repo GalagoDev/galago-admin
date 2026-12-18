@@ -33,6 +33,7 @@ async function createExport(request: Request, checked = false): Promise<Response
   const plan = exportPlan(rows, window);
   const orders = [...plan.cycle,...plan.carried];
   if (!orders.length) {
+    if (plan.reserved) return exportError(request, "Nema preostalih narudžbi za Excel. Provjeri status u Express One pripremi.", 409);
     return exportError(request, `Nema aktivnih narudžbi za ciklus ${window.startLabel} 08:00 - ${window.endLabel} 08:00.`, 404);
   }
 

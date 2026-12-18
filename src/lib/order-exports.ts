@@ -20,7 +20,7 @@ function hash(parts: string[]) {
 
 // A correction or a sort must not lose a hold. Copied orders are assigned a
 // new intake time and cleared source ID by the normal Sheets reader.
-function identity(row: SheetOrderRow) {
+export function exportIdentity(row: SheetOrderRow) {
   if (row.sourceId) return hash(["source", row.sourceId]);
   return hash(["manual", row.receivedAt || row.dateLabel, row.primalac, row.brojTelefona, row.artikal]);
 }
@@ -35,6 +35,9 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
   const db = getDb();
   const records = new Map((db.prepare("SELECT order_key,state,cycle FROM order_exports").all() as ExportRecord[])
     .map(r => [r.order_key, r]));
+  const apiOrders = new Set((db.prepare("SELECT order_key FROM express_dispatch WHERE phase <> 'rejected'").all() as
+    {order_key: string}[]).map(r => r.order_key));
+  let reserved = 0;
   const linked = new Set((db.prepare(`SELECT DISTINCT order_key FROM courier_order_links
     JOIN courier_order_parcels USING(order_key) WHERE suppressed=0`).all() as {order_key: string}[]).map(r => r.order_key));
   const cycle: SheetOrderRow[] = [], pending: SheetOrderRow[] = [];
@@ -57,7 +60,12 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
   for (const row of rows) {
     const day = parseSheetDateLabel(row.dateLabel);
     const current = isOrderInOperationalExportWindow(row, window);
-    const record = records.get(identity(row));
+    const id = exportIdentity(row);
+    if (apiOrders.has(id)) {
+      if (current) reserved++;
+      continue;
+    }
+    const record = records.get(id);
     if (row.riskReview === `skip:${row.dateLabel}:${row.fingerprint}`) continue;
     if (isNotForShipping(row.appStatus)) continue;
     if (!current && (day < firstTrackedDay || day < (latest.get(copyKey(row)) || 0))) continue;
@@ -84,7 +92,7 @@ export function exportPlan(rows: SheetOrderRow[], window: Cycle, attempting = fa
       if (day < currentDay || (current && attempting) || record) pending.push(row);
     }
   }
-  return { cycle, pending, carried, reviewable };
+  return { cycle, pending, carried, reviewable, reserved };
 }
 
 // Never use sheet position, product name, customer contact or a raw Shopify ID as Ref2.
@@ -108,11 +116,16 @@ export function finishExport(rows: SheetOrderRow[], window: Cycle) {
     VALUES (?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET ambiguous=MAX(ambiguous,excluded.ambiguous,order_key<>excluded.order_key)`);
   const update = db.prepare(`INSERT INTO order_exports(order_key,state,cycle) VALUES (?,'excel',?)
     ON CONFLICT(order_key) DO UPDATE SET state='excel',cycle=excluded.cycle,updated_at=CURRENT_TIMESTAMP`);
+  const claimed = db.prepare("SELECT 1 FROM express_dispatch WHERE order_key=? AND phase <> 'rejected'");
   db.transaction(() => {
     rows.forEach((row,i) => {
-      update.run(identity(row),window.marker);
+      const id = exportIdentity(row);
+      if (claimed.get(id)) {
+        throw new Error("Order was claimed by Express One");
+      }
+      update.run(id,window.marker);
       const shopifyId = /^galago:(\d+)$/.exec(row.sourceId)?.[1] || null;
       register.run(refs[i],keys[i],courierPackageCount(row),shopifyId,Number(keys.indexOf(keys[i])!==keys.lastIndexOf(keys[i]) || !!row.repeatReason));
     });
-  })();
+  }).immediate();
 }

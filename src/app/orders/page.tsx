@@ -75,6 +75,9 @@ export default async function OrdersPage({
       workflow={
         <>
           {exportReview ? <Link href="/orders" className="mt-5 self-start text-sm text-sky-200 hover:underline">Nove narudžbe</Link> : null}
+          {plan.reserved > 0 && <Link href="/orders/express-one" className="mt-4 self-start text-sm text-sky-200">
+            Express One API: {plan.reserved} · Excel sadrži samo preostale narudžbe
+          </Link>}
           {notice ? (
             <div role="status" className={`mt-5 rounded-lg border px-4 py-3 text-sm ${notice.tone === "success" ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-100" : "border-red-300/20 bg-red-300/10 text-red-100"}`}>
               {notice.text}

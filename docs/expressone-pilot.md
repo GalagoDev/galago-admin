@@ -1,11 +1,10 @@
 # Express One test integration
 
 The authenticated /orders/express-one page previews the active 08:00 cycle.
-This preview never transmits order rows. The only carrier directory request
-downloads the entire list; place and ZIP comparisons happen locally.
-Excel remains the live dispatch method.
+The preview never transmits order rows. Directory, sender and credential
+verification are read-only. Excel is available with or without API access.
 
-Only the three hard-coded fictional fixtures can reach createshipment.
+Only the three hard-coded fictional fixtures can reach the pilot createshipment call.
 There is no pickup endpoint, production switch, or automatic customer message.
 User-facing links under Na dostavi are the carrier's public tracking URL,
 using parcel numbers already assigned to that order, not the internal API ID.
@@ -21,7 +20,29 @@ On a crash, check the carrier by Ref1 and date before reconciling a creating
 or committing record. Do not clear records or the running lock until the
 remote outcome is known. A committed label is served from disk.
 
-Before enabling live dispatch, obtain the production key, sender and pickup
-details and confirm service mappings, credentials separation, reconciliation
-and duplicate prevention with the carrier. Never switch this fixture runner
-to a production credential.
+## Production (separate from the fixture runner)
+
+Install the live credential once via Poveži Express One over HTTPS in the admin
+panel or set EXPRESSONE_LIVE_API_KEY privately in the hosting environment.
+The form writes storage/expressone-live-v1/live.key (0600) outside the release.
+Never commit credentials or paste the key into an issue. For rotation change
+the private server setting or replace the key file during maintenance.
+The test credential and test client are rejected. A unique registered Galago
+sender in BA must be returned by /senders; use EXPRESSONE_SENDER_ID to select
+one when more than one matches. Verify the displayed address before use.
+
+Only a confirmed server action creates live shipments. It re-reads the sheet
+and checks the preview hash, carrier reference and export ledger. Sheet order
+identity and Ref2 are reserved in SQLite before each create. A failed validation
+permits retry. A timeout leaves the item locked across both API and Excel;
+use Provjeri kod kurira to look up the reference, never blindly repeat a POST.
+If no unique unprinted shipment is returned, reconcile directly with the carrier.
+Excel downloads for the same order prevent API dispatch, even if the workbook
+was not subsequently uploaded. Exchanges stay on the Excel path.
+
+The separate label action commits shipments; no pickup request is made.
+After an uncertain commit only reprintlabels is allowed. Label PDFs are private,
+available for 30 days and pruned on the next successful label write.
+Run npm run test:expressone-live and npm run test:order-export-flow before rollout.
+Verify the first real label, declared value, COD, DOP, parcel count and Ref2 with
+Express One before relying on bulk dispatch.

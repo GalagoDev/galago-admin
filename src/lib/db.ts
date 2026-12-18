@@ -42,6 +42,23 @@ export function getDb() {
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS express_dispatch (
+      order_key TEXT PRIMARY KEY,
+      row_key TEXT NOT NULL UNIQUE,
+      ref TEXT NOT NULL UNIQUE,
+      cycle TEXT NOT NULL,
+      account INTEGER NOT NULL,
+      sender INTEGER NOT NULL,
+      expected INTEGER NOT NULL,
+      phase TEXT NOT NULL CHECK(phase IN ('creating','rejected','created','committing','ready')),
+      shipment INTEGER UNIQUE,
+      label_id TEXT,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE TABLE IF NOT EXISTS express_labels (
+      id TEXT PRIMARY KEY, pdf BLOB NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
     CREATE TABLE IF NOT EXISTS documents (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       type TEXT NOT NULL,
