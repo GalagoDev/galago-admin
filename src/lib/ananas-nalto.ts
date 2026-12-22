@@ -116,8 +116,18 @@ const bundles: Record<string, string[]> = {
   "42984174878805": ["20", "25"],
 };
 
+// A tracked Galago sellout must survive the Nalto override on every sync path.
+// Positive Shopify counts do not replace the Nalto balance or its ten-unit cutoff.
+function shopifySoldOut(variant: ShopifyVariantInput) {
+  return variant.inventory_tracked === true && (
+    (variant.inventory_quantity != null && variant.inventory_quantity <= 0)
+    || (variant.available_for_sale === false && variant.sellable_online_quantity != null && variant.sellable_online_quantity <= 0)
+  );
+}
+
 function allocationLimit(variant: ShopifyVariantInput) {
-  return variant.inventory_tracked ? Math.max(0, Math.floor(variant.inventory_quantity ?? 0)) : 0;
+  if (!variant.inventory_tracked || shopifySoldOut(variant)) return 0;
+  return Math.max(0, Math.floor(variant.inventory_quantity ?? 0));
 }
 
 // Allocate over the complete active assortment before filtering a targeted run.
@@ -163,7 +173,7 @@ export function withNaltoStock(products: ShopifyProductWebhook[], snapshot: Read
         ...variant,
         barcode: variant.id === imaraLulu ? variant.barcode || "2033832602454" : variant.barcode,
         inventory_tracked: true,
-        inventory_quantity: ananasStockLevel(quantity ?? 0),
+        inventory_quantity: shopifySoldOut(variant) ? 0 : ananasStockLevel(quantity ?? 0),
       };
     }),
   }));

@@ -14,6 +14,8 @@ type VariantNode = {
   price: string;
   compareAtPrice: string | null;
   inventoryQuantity: number;
+  sellableOnlineQuantity: number;
+  availableForSale: boolean;
   inventoryItem: {
     legacyResourceId: string;
     tracked: boolean;
@@ -167,6 +169,8 @@ function groupVariants(nodes: VariantNode[]) {
       price: node.price,
       compare_at_price: node.compareAtPrice,
       inventory_quantity: node.inventoryQuantity,
+      sellable_online_quantity: node.sellableOnlineQuantity,
+      available_for_sale: node.availableForSale,
       inventory_tracked: node.inventoryItem.tracked,
       weight: node.inventoryItem.measurement?.weight?.value || null,
       weight_unit: weightUnit(node.inventoryItem.measurement?.weight?.unit),
@@ -209,6 +213,8 @@ const VARIANTS_QUERY = `#graphql
         price
         compareAtPrice
         inventoryQuantity
+        sellableOnlineQuantity
+        availableForSale
         selectedOptions { name value }
         inventoryItem {
           legacyResourceId

@@ -89,6 +89,8 @@ export type ShopifyVariantInput = {
   price?: string | number | null;
   compare_at_price?: string | number | null;
   inventory_quantity?: number | null;
+  sellable_online_quantity?: number | null;
+  available_for_sale?: boolean | null;
   inventory_management?: string | null;
   inventory_tracked?: boolean | null;
   weight?: number | null;
