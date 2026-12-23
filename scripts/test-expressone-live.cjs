@@ -119,5 +119,89 @@ const mock=async(url,init)=>{
   assert.ok(db.prepare("SELECT length(pdf) n FROM express_labels WHERE id=?").get(label).n>5);
   await assert.rejects(commitDispatch(refs,client,false));
   assert.deepEqual([commits,reprints],[1,1]);
+  // Exercise the same server action and successive confirmation tokens as the UI.
+  hit=[];
+  const batch=Array.from({length:14},(_,i)=>order(101+i));
+  const totalSent=sends;
+  const loadServer=Module._load;
+  Module._load=function(request,...rest){
+    if(request==="@/lib/auth")return {requireAuth:async()=>true};
+    if(request==="@/lib/expressone-live")return {...original.call(this,request,...rest),liveClient:async()=>client};
+    if(request==="@/lib/expressone-preparation")return {prepareExpressCycle:async()=>({
+      period,ready:preview(batch).filter(r=>!r.problems),
+    })};
+    return original.call(this,request,...rest);
+  };
+  const {submitOrders}=require("../src/app/orders/express-one/actions.ts");
+  Module._load=loadServer;
+  const initial=confirmation(cycle,client,preview(batch));
+  let token=initial;
+  const sizes=[];
+  while(token){
+    const result=await submitOrders(token);
+    assert.ok(!result.error && result.sent);
+    sizes.push(result.sent);
+    token=result.next;
+    assert.ok(sizes.length<=3);
+  }
+  assert.deepEqual(sizes,[6,6,2]);
+  assert.equal((await submitOrders(initial)).error,"changed");
+  assert.equal(sends-totalSent,14);
+  assert.equal(commits,1);
+  // Poll a private, empty inbox. A webhook can arrive between polls.
+  const Database=require("better-sqlite3");
+  const {saveScans,shipmentsFor}=require("../src/lib/delivery-events.ts");
+  const {carrierRecords,syncCarrier,inboxPath,shipmentInfo}=require("../src/lib/expressone-tracking.ts");
+  const fsDir=path.dirname(inboxPath);
+  fs.mkdirSync(fsDir,{recursive:true});
+  const inbox=new Database(inboxPath);
+  const scan=(StatusID,hh)=>({StatusID,TimeOfScan:"2026-12-23T"+hh+":30:00"});
+  const carrier={ShipmentID:12345678912345,Client:{ClientID:100},Sender:{Name:"GALAGO D.O.O."},
+    IsPickup:false,IsReturnDocument:false,IsMaster:true,IsCanceled:false,COD:460.82,CODDetails:{Currency:"BAM"},
+    Cosignee:{Name:"Test recipient"},Ref1:"Test product",Events:[scan(30,"09")],
+    Collies:["0700011234567801","0700011234567902"].map(FullCargoID=>({FullCargoID,Events:[scan(8,"07"),scan(30,"09")]}))};
+  const single={...carrier,ShipmentID:12345678912346,IsMaster:false,Count:1.01,FullCargoID:"0700011234567703"};
+  const records=carrierRecords([carrier,single,{...single,IsPickup:true},{...single,IsReturnDocument:true}],100);
+  assert.equal(records.scans.length,5);
+  assert.equal(records.summaries.size,2);
+  assert.equal(records.summaries.get(String(carrier.ShipmentID)).cents,46082);
+  assert.throws(()=>carrierRecords([carrier],999));
+  let fetches=0,unavailable=false;
+  const carrierClient={...client,call:async(endpoint,body)=>{
+    assert.match(endpoint,/^recentshipments\?/);assert.equal(body,undefined);
+    fetches++;
+    if(unavailable)throw Error("network");
+    return {status:0,data:[carrier]};
+  }};
+  const originalFetch=global.fetch;
+  process.env.EXPRESSONE_LIVE_API_KEY=key;
+  global.fetch=async(url,init)=>{
+    if(url.pathname==="/recentshipments"){
+      assert.equal(init.method,"GET");
+      return Response.json(await carrierClient.call(url.pathname.slice(1)+url.search));
+    }
+    return mock(url,init);
+  };
+  await Promise.all([syncCarrier(),syncCarrier()]);
+  await syncCarrier();
+  assert.equal(fetches,1);
+  const info=shipmentInfo(inbox);
+  assert.equal(info.stale,false);
+  assert.equal(info.meta.get(String(carrier.ShipmentID)).cents,46082);
+  assert.equal(info.names.get(String(carrier.ShipmentID)).name,"Test recipient");
+  const status=()=>shipmentsFor(inbox.prepare("SELECT * FROM delivery_scans").all(),[])[0].stage;
+  assert.equal(status(),"out");
+  saveScans(inbox,[{...records.scans[0],code:40,at:scan(40,"10").TimeOfScan}]);
+  inbox.exec("UPDATE carrier_sync SET next=0");
+  await syncCarrier();
+  assert.equal(status(),"partial");
+  saveScans(inbox,[{...records.scans[2],code:40,at:scan(40,"11").TimeOfScan}]);
+  unavailable=true;
+  inbox.exec("UPDATE carrier_sync SET next=0");
+  await syncCarrier();
+  assert.equal(shipmentInfo(inbox).stale,true);
+  assert.equal(status(),"delivered");
+  inbox.close();
+  global.fetch=originalFetch;
   console.log("Live dispatch passed with synthetic data only: account, mappings, concurrent submission, Excel exclusion, ambiguity, validation and labels.");
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{getDb().close();fs.rmSync(temp,{recursive:true,force:true});});

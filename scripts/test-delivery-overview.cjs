@@ -40,7 +40,7 @@ Module._load = function(request, parent, isMain) {
   if (request === "@/app/actions/auth") return { logoutAction: async () => {} };
   if (request === "@/lib/delivery-dashboard") return { deliveryDashboard: () => {
     if (offline) throw Error("inbox unavailable");
-    return feed;
+    return {shipments:feed,stale:false};
   }};
   if (request === "@/components/delivery-refresh") return { DeliveryRefresh: "delivery-refresh" };
   if (request === "@/lib/inventory") return { getInventoryOverview: () => ({ products: [] }) };
@@ -61,6 +61,16 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
   assert.equal(result.props.summaryLabels.amount, "Otkupnina");
   assert.equal(result.props.allowReturns, true);
   assert.equal(deliveryOverview(rows, feed, states).packages, 4);
+  const live=shipmentsFor([event(1,30),event(4,30),event(4,30,40)],refs);
+  for(const s of live)s.carrier={cents:s.parcels.length===2?46082:4900};
+  const fromCourier=deliveryOverview([rows[0]],live,{});
+  assert.equal(fromCourier.count,2);
+  assert.equal(fromCourier.packages,3);
+  assert.equal(fromCourier.priced,2);
+  assert.equal(fromCourier.cents,50982);
+  assert.equal(fromCourier.included[0].otkupnina,"49.00");
+  assert.equal(rows[0].otkupnina,"89.10");
+  assert.equal(deliveryOverview([],live,{}).cents,50982);
   const beforeHome = reads;
   assert.throws(() => home(), /redirect:\/orders/);
   assert.equal(reads, beforeHome);

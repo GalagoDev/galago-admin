@@ -1,5 +1,7 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs" && process.env.NEXT_PHASE !== "phase-production-build") {
+    const { startCarrierTracking } = await import("@/lib/expressone-tracking");
+    startCarrierTracking();
     if (process.env.GOOGLE_SHEETS_ID && process.env.POSTAL_SYNC_ENABLED !== "false") {
       const { startPostalScheduler } = await import("@/lib/postal-worker");
       startPostalScheduler();

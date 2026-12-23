@@ -138,7 +138,9 @@ export function shipmentsFor(scans: Scan[], exports: ExportLink[]) {
   }).sort((a,b)=>b.last.localeCompare(a.last));
 }
 
-export type Shipment = ReturnType<typeof shipmentsFor>[number];
+export type Shipment = ReturnType<typeof shipmentsFor>[number] & {
+  carrier?: { cents:number|null; name?:string; product?:string };
+};
 
 export function outcomeRates(rows: {stage:Stage}[]) {
   const count = (stage: Stage)=>rows.filter(r=>r.stage===stage).length;

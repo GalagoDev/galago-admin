@@ -27,7 +27,8 @@ export default async function Deliveries({searchParams}:{searchParams:Promise<{v
     if (ledger) {
       rows = accountingEntries(await getOrdersSheetRows());
     } else {
-      const shipments = deliveryDashboard();
+      const {shipments,stale} = await deliveryDashboard();
+      if (stale) error="Provjera Express One API-ja kasni. Prikazani su posljednji dostupni skenovi.";
       const orders = new Map<string, SheetOrderRow | null>();
       if (shipments.some(s=>s.link)) {
         const source = await getOrdersSheetRows().catch(()=>null);
@@ -37,10 +38,10 @@ export default async function Deliveries({searchParams}:{searchParams:Promise<{v
           orders.set(key,orders.has(key) ? null : row);
         }
       }
-      rows = shipments.map(({id,first,last,ref,stage,conflict,link,parcels})=>{
+      rows = shipments.map(({id,first,last,ref,stage,conflict,link,parcels,carrier})=>{
         const order = link && orders.get(link.order_key);
         return {id,first,last,stage,ref:ref==="conflict"?"":ref,conflict,expected:link?.expected,
-          name:order?.primalac, product:order?.artikal,
+          name:order?.primalac || carrier?.name, product:order?.artikal || carrier?.product,
           parcels:parcels.map(({number,stage,events})=>({number,stage,events:events.map(({at,code})=>({at,code}))}))};
       });
     }

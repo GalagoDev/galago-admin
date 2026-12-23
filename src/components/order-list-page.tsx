@@ -56,11 +56,11 @@ export function OrderListPage({
   courierStates?: Record<number, CourierOrderState>;
   summaryUnavailable?: boolean;
   summaryLabels?: { count: string; amount: string };
-  delivery?: { count: number; scans: Record<number, DeliveryScan> };
+  delivery?: { count: number; scans: Record<number, DeliveryScan>; amount: number|null };
   afterList?: ReactNode;
 }) {
   const activeOrders = orders.filter((order) => !isNotForShipping(order.appStatus));
-  const totalAmount = roundOrderAmount(
+  const totalAmount = delivery?.amount ?? roundOrderAmount(
     activeOrders.reduce((sum, order) => sum + parseOrderAmount(order.otkupnina), 0),
   );
 
@@ -95,7 +95,7 @@ export function OrderListPage({
           </article>
           <article className="rounded-[1.5rem] border border-emerald-300/20 bg-[linear-gradient(135deg,rgba(16,185,129,0.22),rgba(16,185,129,0.08))] px-4 py-4 shadow-[0_20px_50px_rgba(16,185,129,0.08)] lg:rounded-lg">
             <p className="text-[12px] font-medium leading-4 text-neutral-200">{summaryLabels?.amount || "Ukupno KM"}</p>
-            <p className="mt-4 break-words text-[24px] font-semibold leading-tight tracking-normal text-white lg:text-[30px]">{summaryUnavailable || (delivery?.count && !activeOrders.length) ? "-" : `${new Intl.NumberFormat("bs-BA", { maximumFractionDigits: 2 }).format(totalAmount)} KM`}</p>
+            <p className="mt-4 break-words text-[24px] font-semibold leading-tight tracking-normal text-white lg:text-[30px]">{summaryUnavailable || delivery?.amount === null ? "-" : `${new Intl.NumberFormat("bs-BA", { maximumFractionDigits: 2 }).format(totalAmount)} KM`}</p>
           </article>
           {summaryExtra}
         </section>

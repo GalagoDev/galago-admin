@@ -48,7 +48,8 @@ export default async function InTransitPage({
     historicalLinks(),
   ]);
   const allOrders = source.status === "fulfilled" ? source.value : [];
-  const shipments = feed.status === "fulfilled" ? feed.value : [];
+  const shipments = feed.status === "fulfilled" ? feed.value.shipments : [];
+  const stale = feed.status === "fulfilled" && feed.value.stale;
   const unavailable = !shipments.length;
   const overview = deliveryOverview(allOrders, shipments, courierTrackingSnapshot(allOrders).states,
     links.status === "fulfilled" ? links.value : {});
@@ -63,12 +64,12 @@ export default async function InTransitPage({
       title="Na dostavi"
       subtitle={latest ? `Express One · Posljednji sken ${latest.slice(0,10).split("-").reverse().join(".")}. u ${latest.slice(11,16)}` : "Express One"}
       orders={orders}
-      delivery={{ count: overview.count, scans: overview.scans }}
+      delivery={{ count: overview.count, scans: overview.scans, amount:overview.priced || !overview.count ? overview.cents/100 : null }}
       listTitle="Pošiljke na dostavi"
       listSubtitle="Express One · Utovareno na dostavno vozilo"
       searchPlaceholder="Traži kupca, artikal ili broj paketa..."
-      summaryLabels={{ count: "Pošiljke na dostavi", amount: overview.unmatched.length
-        ? `Otkupnina (${orders.length} od ${overview.count})` : "Otkupnina" }}
+      summaryLabels={{ count: "Pošiljke na dostavi", amount: overview.priced < overview.count
+        ? `Otkupnina (${overview.priced} od ${overview.count})` : "Otkupnina" }}
       summaryUnavailable={unavailable}
       summaryExtra={<article className="col-span-2 rounded-lg border border-white/10 bg-white/[0.04] p-4 lg:col-span-1">
         <p className="text-xs text-neutral-200">Broj paketa</p>
@@ -80,12 +81,13 @@ export default async function InTransitPage({
       workflow={(
         <>
           <DeliveryRefresh />
+          {stale && <p className="mt-4 text-sm text-amber-200" role="alert">Provjera Express One API-ja kasni. Prikazani su posljednji dostupni skenovi.</p>}
           {unavailable ? (
             <p className="mt-4 text-sm text-amber-200" role="alert">Nema dostupnih skenova Express Onea. Broj pošiljki nije potvrđen.</p>
           ) : !overview.count ? (
             <p className="mt-4 text-sm text-neutral-300">Nema pošiljki s današnjim potvrđenim statusom „Na dostavi“.</p>
           ) : null}
-          {source.status === "rejected" && <p className="mt-4 text-sm text-amber-200" role="alert">Orders tabela nije dostupna. Imena i iznosi nisu potvrđeni.</p>}
+          {source.status === "rejected" && <p className="mt-4 text-sm text-amber-200" role="alert">Orders tabela nije dostupna. Prikazani su podaci kurira.</p>}
           {notice ? (
             <div className={`mt-5 rounded-lg border px-4 py-3 text-sm ${notice.tone === "success" ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-100" : "border-red-300/20 bg-red-300/10 text-red-100"}`}>
               {notice.text}
@@ -95,11 +97,16 @@ export default async function InTransitPage({
       )}
       afterList={<>
         {overview.unmatched.length > 0 && <section className="mt-5">
-          <h2 className="text-sm font-semibold">Na dostavi bez povezanog iznosa ({overview.unmatched.length})</h2>
+          <h2 className="text-sm font-semibold">Na dostavi · Express One ({overview.unmatched.length})</h2>
           <ul className="mt-2 divide-y divide-white/10">
-            {overview.unmatched.map(scan => <li key={scan.id} className="flex justify-between gap-3 py-3 text-sm tabular-nums">
-              <span className="min-w-0 break-words">{scan.numbers.join(", ")}</span>
-              <span className="shrink-0 text-emerald-300">{scan.at.slice(11,16)}</span>
+            {overview.unmatched.map(scan => <li key={scan.id} className="flex items-center justify-between gap-3 py-3 text-sm tabular-nums">
+              <div className="min-w-0 break-words">
+                {scan.carrier?.name && <p className="font-medium">{scan.carrier.name}</p>}
+                {scan.carrier?.product && <p className="text-neutral-300">{scan.carrier.product}</p>}
+                <p className="text-xs text-neutral-400">{scan.numbers.join(", ")} · {scan.at.slice(11,16)}</p>
+              </div>
+              <span className="shrink-0 text-emerald-300">{scan.carrier?.cents == null ? "Nepoznato" :
+                (scan.carrier.cents/100).toLocaleString("bs-BA",{minimumFractionDigits:2,maximumFractionDigits:2})+" KM"}</span>
             </li>)}
           </ul>
         </section>}

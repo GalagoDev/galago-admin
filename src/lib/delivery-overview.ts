@@ -1,8 +1,9 @@
 import { isActiveOrderRow, type SheetOrderRow } from "./google-sheets";
 import { courierOrderKey, courierPackageCount, type CourierOrderState } from "./courier-status";
 import type { Shipment } from "./delivery-events";
+import { parseOrderAmount } from "./order-amount";
 
-export type DeliveryScan = { id: string; numbers: string[]; at: string };
+export type DeliveryScan = { id: string; numbers: string[]; at: string; carrier?:Shipment["carrier"] };
 
 function outgoingNumber(number: string) {
   // The barcode includes a leading zero, carrier prefix and two trailing check digits.
@@ -37,7 +38,7 @@ export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
 
   const candidates = shipments.filter(s => onRoute(s, today)).map(shipment => {
     const numbers = shipment.parcels.map(p => outgoingNumber(p.number)).sort();
-    const scan = { id: shipment.id, numbers, at: shipment.last };
+    const scan = { id: shipment.id, numbers, at: shipment.last, carrier:shipment.carrier };
     const keys = new Set<string | null>();
     if (shipment.link) keys.add(shipment.link.order_key);
     // Never use a customer name, product or a partial parcel number for this join.
@@ -65,10 +66,19 @@ export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
       continue;
     }
     const status = states[order.sheetRowNumber]?.category;
-    if (!isActiveOrderRow(order) || status === "delivered" || status === "returned") continue;
-    included.push(order);
+    if (!isActiveOrderRow(order) || status === "delivered" || status === "returned") {
+      // A copied or closed sheet row must not suppress a new carrier-confirmed route.
+      if (scan.carrier) unmatched.push(scan);
+      continue;
+    }
+    included.push(scan.carrier?.cents != null ? {...order,otkupnina:(scan.carrier.cents/100).toFixed(2)} : order);
     scans[order.sheetRowNumber] = scan;
   }
   const packages = [...Object.values(scans), ...unmatched].reduce((sum, s) => sum + s.numbers.length, 0);
-  return { included, scans, unmatched, packages, count: included.length + unmatched.length };
+  const values = [
+    ...included.map(o=>o.otkupnina.trim() ? Math.round(parseOrderAmount(o.otkupnina)*100) : null),
+    ...unmatched.map(s=>s.carrier?.cents ?? null)
+  ].filter((c):c is number=>c!==null);
+  return { included, scans, unmatched, packages, count: included.length + unmatched.length,
+    priced:values.length, cents:values.reduce((sum,c)=>sum+c,0) };
 }
