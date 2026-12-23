@@ -96,6 +96,9 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
   assert.equal(check([event(1,30),event(2,30,1)]).count, 0, "conflicting parcels");
   const unlinked = { ...event(1,30), ref:"" };
   assert.equal(check([{...unlinked,parcel:"0700051000000119"}]).count, 0, "inbound collection");
+  const outbound005 = shipmentsFor([{...unlinked,parcel:"0700051000000119"}],refs)[0];
+  outbound005.carrier = {cents:10800};
+  assert.deepEqual(deliveryOverview([], [outbound005], {}).active[0].numbers,["005-10000001"]);
   const anonymous = check([unlinked]);
   assert.equal(anonymous.count, 1);
   assert.equal(anonymous.included.length, 0, "never estimate money from unrelated orders");

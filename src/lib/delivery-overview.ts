@@ -10,8 +10,8 @@ export type DeliveryScan = {
 
 function outgoingNumber(number: string) {
   // The barcode includes a leading zero, carrier prefix and two trailing check digits.
-  const tracking = /^070001(\d{8})\d{2}$/.exec(number)?.[1];
-  return tracking ? "001-" + tracking : number;
+  const tracking = /^070(00[15])(\d{8})\d{2}$/.exec(number);
+  return tracking ? tracking[1] + "-" + tracking[2] : number;
 }
 
 const closed = new Set<Stage>(["delivered", "returned", "cancelled", "refused"]);
@@ -34,8 +34,9 @@ export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
   const candidates = [];
   for (const shipment of shipments) {
     if (shipment.conflict || shipment.stage === "cancelled") continue;
-    // A pickup at another address may have the same status as an outgoing parcel.
-    if (!shipment.link && !shipment.parcels.every(p => outgoingNumber(p.number).startsWith("001-"))) continue;
+    // The 005 series is also used for pickups. Only trust it after the API
+    // verified Galago as the sender or an exact export link identified it.
+    if (!shipment.link && !shipment.carrier && !shipment.parcels.every(p => outgoingNumber(p.number).startsWith("001-"))) continue;
     const open = shipment.parcels.filter(p => !closed.has(p.stage));
     if (!open.length) continue;
     const numbers = open.map(p => outgoingNumber(p.number)).sort();

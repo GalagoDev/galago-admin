@@ -165,6 +165,9 @@ const mock=async(url,init)=>{
   const records=carrierRecords([carrier,single,{...single,IsPickup:true},{...single,IsReturnDocument:true}],100);
   assert.equal(records.scans.length,5);
   assert.equal(records.summaries.size,2);
+  const otherSeries = {...carrier,Collies:carrier.Collies.map(p=>({...p,FullCargoID:p.FullCargoID.replace("070001","070005")}))};
+  assert.equal(carrierRecords([otherSeries],100).scans.length,4);
+  assert.equal(carrierRecords([{...otherSeries,IsPickup:true},{...otherSeries,Sender:{Name:"Other"}}],100).scans.length,0);
   assert.equal(records.summaries.get(String(carrier.ShipmentID)).cents,46082);
   assert.throws(()=>carrierRecords([carrier],999));
   let fetches=0,unavailable=false,failAt=0;

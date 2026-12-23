@@ -6,7 +6,8 @@ import { deliveryLabels, type Stage } from "@/lib/delivery-events";
 import type { DeliveryScan } from "@/lib/delivery-overview";
 import { ReturnOrderForm } from "@/components/order-list-client";
 
-const money = new Intl.NumberFormat("bs-BA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Chromium builds without Bosnian locale data must use the same separators as the server.
+const money = new Intl.NumberFormat(["bs-BA", "de-DE"], { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const amount = (cents: number | null) => cents == null ? "Nepoznato" : money.format(cents / 100) + " KM";
 const labels = { ...deliveryLabels, out: "Na vozilu", registered: "Najavljeno", failed: "Pokušaj dostave" };
 

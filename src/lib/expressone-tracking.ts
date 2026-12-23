@@ -16,7 +16,7 @@ const trace = z.object({
   TimeOfScan:z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/),
 });
 const parcel = z.object({
-  FullCargoID:z.string().regex(/^070001\d{10}$/),
+  FullCargoID:z.string().regex(/^07000[15]\d{10}$/),
   Events:z.array(trace),
   Ref2:z.string().nullish(),
 });
