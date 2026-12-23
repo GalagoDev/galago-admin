@@ -11,6 +11,7 @@ const root = path.resolve(__dirname, "..");
 const temp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "galago-dispatch-"));
 process.env.STORAGE_DIR = temp;
 process.env.DATABASE_PATH = path.join(temp, "orders.db");
+process.chdir(temp); // The carrier inbox resolves relative to the runtime base, not STORAGE_DIR.
 const originalResolve = Module._resolveFilename;
 Module._resolveFilename = function (request, parent, ...rest) {
   return originalResolve.call(this, request.startsWith("@/") ? path.join(root, "src", request.slice(2)) : request, parent, ...rest);
@@ -151,7 +152,7 @@ const mock=async(url,init)=>{
   // Poll a private, empty inbox. A webhook can arrive between polls.
   const Database=require("better-sqlite3");
   const {saveScans,shipmentsFor}=require("../src/lib/delivery-events.ts");
-  const {carrierRecords,syncCarrier,inboxPath,shipmentInfo}=require("../src/lib/expressone-tracking.ts");
+  const {carrierRecords,syncCarrier,syncCarrierHistory,inboxPath,shipmentInfo}=require("../src/lib/expressone-tracking.ts");
   const fsDir=path.dirname(inboxPath);
   fs.mkdirSync(fsDir,{recursive:true});
   const inbox=new Database(inboxPath);
@@ -166,11 +167,11 @@ const mock=async(url,init)=>{
   assert.equal(records.summaries.size,2);
   assert.equal(records.summaries.get(String(carrier.ShipmentID)).cents,46082);
   assert.throws(()=>carrierRecords([carrier],999));
-  let fetches=0,unavailable=false;
+  let fetches=0,unavailable=false,failAt=0;
   const carrierClient={...client,call:async(endpoint,body)=>{
     assert.match(endpoint,/^recentshipments\?/);assert.equal(body,undefined);
     fetches++;
-    if(unavailable)throw Error("network");
+    if(unavailable || fetches===failAt)throw Error("network");
     return {status:0,data:[carrier]};
   }};
   const originalFetch=global.fetch;
@@ -191,6 +192,25 @@ const mock=async(url,init)=>{
   assert.equal(info.names.get(String(carrier.ShipmentID)).name,"Test recipient");
   const status=()=>shipmentsFor(inbox.prepare("SELECT * FROM delivery_scans").all(),[])[0].stage;
   assert.equal(status(),"out");
+  const until=Date.parse("2026-09-28T00:00:00+02:00");
+  inbox.prepare("INSERT INTO carrier_history VALUES(1,?,0)").run(until);
+  await Promise.all([syncCarrierHistory(),syncCarrierHistory()]);
+  assert.equal(fetches,3,"two older windows under one lease");
+  assert.equal(inbox.prepare("SELECT until_ms FROM carrier_history").get().until_ms,0);
+  await syncCarrierHistory();
+  assert.equal(fetches,3,"no second sweep");
+  assert.equal(shipmentInfo(inbox).historyPending,false);
+  inbox.prepare("UPDATE carrier_history SET until_ms=?,next=0").run(until);
+  failAt=fetches+2;
+  await syncCarrierHistory();
+  assert.equal(shipmentInfo(inbox).historyPending,true);
+  assert.equal(inbox.prepare("SELECT until_ms FROM carrier_history").get().until_ms,until-14*86400000);
+  inbox.exec("UPDATE carrier_history SET next=0");
+  await syncCarrierHistory();
+  assert.equal(fetches,failAt+1,"only the interrupted window is retried");
+  assert.equal(shipmentInfo(inbox).historyPending,false);
+  assert.equal(inbox.prepare("SELECT COUNT(*) n FROM delivery_scans").get().n,4,"replayed scans are idempotent");
+  assert.equal(carrierRecords([{...carrier,CreateDate:"2026-09-06T23:59:59"}],100).scans.length,0);
   saveScans(inbox,[{...records.scans[0],code:40,at:scan(40,"10").TimeOfScan}]);
   inbox.exec("UPDATE carrier_sync SET next=0");
   await syncCarrier();
@@ -204,4 +224,4 @@ const mock=async(url,init)=>{
   inbox.close();
   global.fetch=originalFetch;
   console.log("Live dispatch passed with synthetic data only: account, mappings, concurrent submission, Excel exclusion, ambiguity, validation and labels.");
-})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{getDb().close();fs.rmSync(temp,{recursive:true,force:true});});
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{getDb().close();process.chdir(root);fs.rmSync(temp,{recursive:true,force:true});});

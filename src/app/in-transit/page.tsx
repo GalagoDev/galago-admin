@@ -1,4 +1,5 @@
 import { OrderListPage } from "@/components/order-list-page";
+import { OpenDeliveryList } from "@/components/open-delivery-list";
 import { DeliveryReconciliation } from "@/components/delivery-reconciliation";
 import Link from "next/link";
 import { readFile } from "node:fs/promises";
@@ -64,11 +65,9 @@ export default async function InTransitPage({
       title="Na dostavi"
       subtitle={latest ? `Express One · Posljednji sken ${latest.slice(0,10).split("-").reverse().join(".")}. u ${latest.slice(11,16)}` : "Express One"}
       orders={orders}
-      delivery={{ count: overview.count, scans: overview.scans, amount:overview.priced || !overview.count ? overview.cents/100 : null }}
-      listTitle="Pošiljke na dostavi"
-      listSubtitle="Express One · Utovareno na dostavno vozilo"
-      searchPlaceholder="Traži kupca, artikal ili broj paketa..."
-      summaryLabels={{ count: "Pošiljke na dostavi", amount: overview.priced < overview.count
+      delivery={{ count: overview.count, amount:overview.priced || !overview.count ? overview.cents/100 : null,
+        list: <OpenDeliveryList active={overview.active} older={overview.older} /> }}
+      summaryLabels={{ count: "Otvorene pošiljke", amount: overview.priced < overview.count
         ? `Otkupnina (${overview.priced} od ${overview.count})` : "Otkupnina" }}
       summaryUnavailable={unavailable}
       summaryExtra={<article className="col-span-2 rounded-lg border border-white/10 bg-white/[0.04] p-4 lg:col-span-1">
@@ -81,11 +80,13 @@ export default async function InTransitPage({
       workflow={(
         <>
           <DeliveryRefresh />
+          {feed.status === "fulfilled" && feed.value.historyPending &&
+            <p className="mt-4 text-sm text-neutral-300" role="status">Pregled starijih pošiljki još nije završen.</p>}
           {stale && <p className="mt-4 text-sm text-amber-200" role="alert">Provjera Express One API-ja kasni. Prikazani su posljednji dostupni skenovi.</p>}
           {unavailable ? (
             <p className="mt-4 text-sm text-amber-200" role="alert">Nema dostupnih skenova Express Onea. Broj pošiljki nije potvrđen.</p>
           ) : !overview.count ? (
-            <p className="mt-4 text-sm text-neutral-300">Nema pošiljki s današnjim potvrđenim statusom „Na dostavi“.</p>
+            <p className="mt-4 text-sm text-neutral-300">Nema aktivnih pošiljki ni novih najava.</p>
           ) : null}
           {source.status === "rejected" && <p className="mt-4 text-sm text-amber-200" role="alert">Orders tabela nije dostupna. Prikazani su podaci kurira.</p>}
           {notice ? (
@@ -96,20 +97,6 @@ export default async function InTransitPage({
         </>
       )}
       afterList={<>
-        {overview.unmatched.length > 0 && <section className="mt-5">
-          <h2 className="text-sm font-semibold">Na dostavi · Express One ({overview.unmatched.length})</h2>
-          <ul className="mt-2 divide-y divide-white/10">
-            {overview.unmatched.map(scan => <li key={scan.id} className="flex items-center justify-between gap-3 py-3 text-sm tabular-nums">
-              <div className="min-w-0 break-words">
-                {scan.carrier?.name && <p className="font-medium">{scan.carrier.name}</p>}
-                {scan.carrier?.product && <p className="text-neutral-300">{scan.carrier.product}</p>}
-                <p className="text-xs text-neutral-400">{scan.numbers.join(", ")} · {scan.at.slice(11,16)}</p>
-              </div>
-              <span className="shrink-0 text-emerald-300">{scan.carrier?.cents == null ? "Nepoznato" :
-                (scan.carrier.cents/100).toLocaleString("bs-BA",{minimumFractionDigits:2,maximumFractionDigits:2})+" KM"}</span>
-            </li>)}
-          </ul>
-        </section>}
         <details className="mt-5 border-y border-white/10 py-3">
           <summary className="cursor-pointer text-sm text-neutral-300">Uvezi izvještaj dostavljenih pošiljki</summary>
           <div className="mt-3 text-xs text-neutral-400">

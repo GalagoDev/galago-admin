@@ -1,9 +1,12 @@
 import { isActiveOrderRow, type SheetOrderRow } from "./google-sheets";
 import { courierOrderKey, courierPackageCount, type CourierOrderState } from "./courier-status";
-import type { Shipment } from "./delivery-events";
+import type { Shipment, Stage } from "./delivery-events";
 import { parseOrderAmount } from "./order-amount";
 
-export type DeliveryScan = { id: string; numbers: string[]; at: string; carrier?:Shipment["carrier"] };
+export type DeliveryScan = {
+  id: string; numbers: string[]; at: string; stage: Stage;
+  carrier?: Shipment["carrier"]; cents: number | null; order?: SheetOrderRow;
+};
 
 function outgoingNumber(number: string) {
   // The barcode includes a leading zero, carrier prefix and two trailing check digits.
@@ -11,21 +14,13 @@ function outgoingNumber(number: string) {
   return tracking ? "001-" + tracking : number;
 }
 
-function onRoute(shipment: Shipment, today: string) {
-  if (shipment.conflict || shipment.stage !== "out" || !shipment.parcels.length) return false;
-  // Collections at a different address (including inbound returns) also get TOUR.
-  // Without an order reference only count our outbound 001 series.
-  return shipment.parcels.every(parcel => {
-    const last = parcel.events.at(-1);
-    return (shipment.link || outgoingNumber(parcel.number).startsWith("001-")) &&
-      parcel.stage === "out" && last?.code === 30 && last.at.slice(0, 10) === today &&
-      !parcel.events.some(event => event.at === last.at && event.code !== 30);
-  });
-}
+const closed = new Set<Stage>(["delivered", "returned", "cancelled", "refused"]);
+const day = 86_400_000;
 
 export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
   states: Record<number, CourierOrderState>, priorLinks: Record<string, string> = {}, now = Date.now()) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Sarajevo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const oldAnnouncement = new Date(Date.parse(today) - 7 * day).toISOString().slice(0, 10);
   const byKey = new Map<string, SheetOrderRow | null>();
   const byParcel = new Map<string, string | null>();
   for (const order of orders) {
@@ -36,9 +31,22 @@ export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
     }
   }
 
-  const candidates = shipments.filter(s => onRoute(s, today)).map(shipment => {
-    const numbers = shipment.parcels.map(p => outgoingNumber(p.number)).sort();
-    const scan = { id: shipment.id, numbers, at: shipment.last, carrier:shipment.carrier };
+  const candidates = [];
+  for (const shipment of shipments) {
+    if (shipment.conflict || shipment.stage === "cancelled") continue;
+    // A pickup at another address may have the same status as an outgoing parcel.
+    if (!shipment.link && !shipment.parcels.every(p => outgoingNumber(p.number).startsWith("001-"))) continue;
+    const open = shipment.parcels.filter(p => !closed.has(p.stage));
+    if (!open.length) continue;
+    const numbers = open.map(p => outgoingNumber(p.number)).sort();
+    const at = open.map(p => p.events.at(-1)!.at).sort().at(-1)!;
+    // Only an uncollected label can age out of the main subtotal. A real scan
+    // stays visible across midnight, weekends and delays until a terminal event.
+    const announced = open.every(p => p.events.every(e => e.code === 0 || e.code === 8));
+    const older = announced && at.slice(0, 10) <= oldAnnouncement;
+    const stage = announced ? "registered" : open.length < shipment.parcels.length ? "partial" : shipment.stage;
+    const scan: DeliveryScan = { id: shipment.id, numbers, at, stage, carrier: shipment.carrier,
+      cents: shipment.carrier?.cents ?? null };
     const keys = new Set<string | null>();
     if (shipment.link) keys.add(shipment.link.order_key);
     // Never use a customer name, product or a partial parcel number for this join.
@@ -49,36 +57,28 @@ export function deliveryOverview(orders: SheetOrderRow[], shipments: Shipment[],
     if (!shipment.ref && priorLinks[shipment.id]) keys.add(priorLinks[shipment.id]);
     const key = keys.size === 1 ? [...keys][0] : null;
     const order = key ? byKey.get(key) : null;
-    return { scan, order };
-  });
+    candidates.push({ scan, order, older, complete: open.length === shipment.parcels.length && stage !== "partial" });
+  }
 
-  const included: SheetOrderRow[] = [], unmatched: DeliveryScan[] = [];
-  const scans: Record<number, DeliveryScan> = {};
+  const active: DeliveryScan[] = [], older: DeliveryScan[] = [];
   const used = new Set<number>(), repeated = new Set<number>();
   for (const { order } of candidates) {
     if (!order) continue;
     if (used.has(order.sheetRowNumber)) repeated.add(order.sheetRowNumber);
     used.add(order.sheetRowNumber);
   }
-  for (const { scan, order } of candidates) {
-    if (!order || repeated.has(order.sheetRowNumber) || courierPackageCount(order) !== scan.numbers.length) {
-      unmatched.push(scan);
-      continue;
+  for (const { scan, order, older: isOld, complete } of candidates) {
+    if (order && complete && !repeated.has(order.sheetRowNumber) && courierPackageCount(order) === scan.numbers.length) {
+      const status = states[order.sheetRowNumber]?.category;
+      if (isActiveOrderRow(order) && status !== "delivered" && status !== "returned") {
+        if (!scan.carrier && order.otkupnina.trim()) scan.cents = Math.round(parseOrderAmount(order.otkupnina) * 100);
+        scan.order = scan.cents != null ? { ...order, otkupnina: (scan.cents / 100).toFixed(2) } : order;
+      } else if (!scan.carrier) continue;
     }
-    const status = states[order.sheetRowNumber]?.category;
-    if (!isActiveOrderRow(order) || status === "delivered" || status === "returned") {
-      // A copied or closed sheet row must not suppress a new carrier-confirmed route.
-      if (scan.carrier) unmatched.push(scan);
-      continue;
-    }
-    included.push(scan.carrier?.cents != null ? {...order,otkupnina:(scan.carrier.cents/100).toFixed(2)} : order);
-    scans[order.sheetRowNumber] = scan;
+    (isOld ? older : active).push(scan);
   }
-  const packages = [...Object.values(scans), ...unmatched].reduce((sum, s) => sum + s.numbers.length, 0);
-  const values = [
-    ...included.map(o=>o.otkupnina.trim() ? Math.round(parseOrderAmount(o.otkupnina)*100) : null),
-    ...unmatched.map(s=>s.carrier?.cents ?? null)
-  ].filter((c):c is number=>c!==null);
-  return { included, scans, unmatched, packages, count: included.length + unmatched.length,
-    priced:values.length, cents:values.reduce((sum,c)=>sum+c,0) };
+  return { active, older, included: active.flatMap(s => s.order ? [s.order] : []),
+    count: active.length, packages: active.reduce((sum, s) => sum + s.numbers.length, 0),
+    priced: active.filter(s => s.cents != null).length,
+    cents: active.reduce((sum, s) => sum + (s.cents ?? 0), 0) };
 }

@@ -11,7 +11,7 @@ export async function deliveryDashboard() {
   try {
     const scans = inbox.prepare("SELECT shipment, parcel, at, code, ref FROM delivery_scans").all() as Scan[];
     const refs = getDb().prepare("SELECT ref, order_key, expected, shopify_id, ambiguous FROM delivery_exports").all() as ExportLink[];
-    const {meta,names,stale} = shipmentInfo(inbox);
+    const {meta,names,stale,historyPending} = shipmentInfo(inbox);
     const shipments:Shipment[] = shipmentsFor(scans,refs);
     for (const shipment of shipments) {
       const info = meta.get(shipment.id);
@@ -20,7 +20,7 @@ export async function deliveryDashboard() {
       if (info.cancelled) shipment.stage = "cancelled";
       else if (shipment.parcels.length !== info.expected && !shipment.conflict) shipment.stage = "partial";
     }
-    return {shipments,stale};
+    return {shipments,stale,historyPending};
   } finally {
     inbox.close();
   }

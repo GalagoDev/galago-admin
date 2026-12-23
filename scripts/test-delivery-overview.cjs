@@ -56,11 +56,11 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
   const render = () => page({ searchParams: Promise.resolve({}) });
   const result = await render();
   assert.equal(result.props.title, "Na dostavi");
-  assert.deepEqual(result.props.orders.map(o => o.sourceId).sort(), ["test:1", "test:10", "test:4"]);
-  assert.equal(result.props.delivery.count, 3);
+  assert.deepEqual(result.props.orders.map(o => o.sourceId).sort(), ["test:1", "test:10", "test:2", "test:3", "test:4", "test:9"]);
+  assert.equal(result.props.delivery.count, 6);
   assert.equal(result.props.summaryLabels.amount, "Otkupnina");
   assert.equal(result.props.allowReturns, true);
-  assert.equal(deliveryOverview(rows, feed, states).packages, 4);
+  assert.equal(deliveryOverview(rows, feed, states).packages, 7);
   const live=shipmentsFor([event(1,30),event(4,30),event(4,30,40)],refs);
   for(const s of live)s.carrier={cents:s.parcels.length===2?46082:4900};
   const fromCourier=deliveryOverview([rows[0]],live,{});
@@ -77,20 +77,29 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
 
   const check = (events, extra = {}, links = {}) =>
     deliveryOverview(rows, shipmentsFor(events,refs),extra,links);
-  for (const code of [0,8,10,20,40,44,50,70,73,80,90,100,130,134,170,260,275,299,441,995,9999]) {
+  for (const code of [40,70,73,100,134,260,299,300,441,443,995]) {
     const scans = [event(1,code,1,day+"T08:00:00"),event(1,30)];
     assert.equal(check(scans).count, 0, "later status "+code+" supersedes loading");
   }
-  assert.equal(check([event(1,30), event(1,10)]).count, 0, "incompatible scans at the same time");
-  assert.equal(check([event(4,30)]).count, 0, "one of two packages");
-  assert.equal(check([event(4,30),event(4,40,40)]).count, 0, "partly delivered");
+  for (const code of [0,8,10,20,30,44,50,71,72,80,90,130,170,988]) {
+    assert.equal(check([event(1,code)]).count, 1, "open status "+code);
+  }
+  assert.equal(check([event(1,30), event(1,10)]).count, 1, "same parcel only once");
+  assert.equal(check([event(4,30)]).active[0].stage,"partial");
+  const partial=check([event(4,30),event(4,40,40)]);
+  assert.equal(partial.count,1);
+  assert.equal(partial.packages,1);
+  assert.equal(partial.priced,0,"do not infer COD for incomplete match");
+  assert.equal(check([event(4,260),event(4,40,40)]).count,0,"all parcels closed");
+  assert.equal(check([event(1,40),event(1,41,1,day+"T10:00:00")]).count,0,"cash after delivery");
+  assert.equal(deliveryOverview([], [{...live[0],stage:"cancelled"}], {}).count,0);
   assert.equal(check([event(1,30),event(2,30,1)]).count, 0, "conflicting parcels");
   const unlinked = { ...event(1,30), ref:"" };
   assert.equal(check([{...unlinked,parcel:"0700051000000119"}]).count, 0, "inbound collection");
   const anonymous = check([unlinked]);
   assert.equal(anonymous.count, 1);
   assert.equal(anonymous.included.length, 0, "never estimate money from unrelated orders");
-  assert.deepEqual(anonymous.unmatched[0].numbers, ["001-10000001"]);
+  assert.deepEqual(anonymous.active[0].numbers, ["001-10000001"]);
   const exact = {3:{category:"active",parcels:[{tracking:"10000001"}]}};
   assert.equal(check([unlinked],exact).included.length,1);
   assert.equal(check([unlinked],{}, {[unlinked.shipment]:refs[0].order_key}).included.length,1);
@@ -98,7 +107,15 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
   const midnight = new Date("2026-12-15T23:10:00Z").valueOf();
   const local = shipmentsFor([event(1,30,1,"2026-12-16T00:01:00")],refs);
   assert.equal(deliveryOverview(rows,local,{}, {},midnight).count,1);
-  assert.equal(deliveryOverview(rows,local,{}, {},midnight+86400000).count,0);
+  assert.equal(deliveryOverview(rows,local,{}, {},midnight+86400000).count,1);
+  const past = shipmentsFor([event(1,8,1,"2026-12-09T22:00:00"),event(2,8,2,"2026-12-10T07:10:00"),
+    event(3,44,3,"2026-10-10T00:00:00")],refs);
+  const snapshot=deliveryOverview(rows,past,{}, {},midnight);
+  assert.equal(snapshot.older.length,1);
+  assert.equal(snapshot.older[0].id,event(1,8).shipment);
+  assert.equal(snapshot.count,2);
+  assert.equal(snapshot.cents,17820);
+  assert.equal(deliveryOverview(rows,past,{}, {},midnight+86400000).count,1,"actual pickup never expires");
   fail = true;
   const sheetError = await render();
   assert.equal(sheetError.props.orders.length, 0);
@@ -108,5 +125,5 @@ const page = require("../src/app/in-transit/page.tsx").default, home = require("
   const unavailable = await render();
   assert.equal(unavailable.props.summaryUnavailable, true, "no estimated totals when inbox unavailable");
   assert.equal(unavailable.props.orders.length,0);
-  console.log("Delivery overview passed: confirmed outbound TOUR only, shipment totals, terminal scans, exact links, Sarajevo dates and source failures.");
+  console.log("Delivery overview passed: open outbound stages, shipment totals, terminal scans, exact links, Sarajevo dates and source failures.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

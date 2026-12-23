@@ -8,7 +8,6 @@ import type { OrderRiskAssessment } from "@/lib/order-risk";
 import { SheetRefreshButton } from "@/components/sheet-refresh-button";
 import type { SheetOrderRow } from "@/lib/google-sheets";
 import type { CourierOrderState } from "@/lib/courier-status";
-import type { DeliveryScan } from "@/lib/delivery-overview";
 
 function ArrowIcon() {
   return (
@@ -56,7 +55,7 @@ export function OrderListPage({
   courierStates?: Record<number, CourierOrderState>;
   summaryUnavailable?: boolean;
   summaryLabels?: { count: string; amount: string };
-  delivery?: { count: number; scans: Record<number, DeliveryScan>; amount: number|null };
+  delivery?: { count: number; list: ReactNode; amount: number|null };
   afterList?: ReactNode;
 }) {
   const activeOrders = orders.filter((order) => !isNotForShipping(order.appStatus));
@@ -102,7 +101,7 @@ export function OrderListPage({
 
         {workflow}
 
-        {(!delivery || orders.length > 0) && <section className="mt-5 rounded-[2rem] border border-white/10 bg-[#111214] p-4 shadow-[0_18px_40px_rgba(0,0,0,0.22)] lg:rounded-lg lg:p-5">
+        {delivery ? delivery.list : <section className="mt-5 rounded-[2rem] border border-white/10 bg-[#111214] p-4 shadow-[0_18px_40px_rgba(0,0,0,0.22)] lg:rounded-lg lg:p-5">
           <div className="flex items-center justify-between gap-4 px-1 pb-3">
             <div>
               <p className="text-lg font-semibold text-white">{listTitle}</p>
@@ -118,7 +117,6 @@ export function OrderListPage({
             riskAssessments={riskAssessments}
             riskView={riskView}
             courierStates={courierStates}
-            deliveryScans={delivery?.scans}
           />
         </section>}
         {afterList}
