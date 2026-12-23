@@ -3,14 +3,14 @@ export const day = 24 * hour;
 const windowMs = 7 * day;
 const kinds = ["visit", "add", "remove", "cart", "start", "purchase"] as const;
 type Kind = typeof kinds[number];
-type PurchaseItem = { title: string; quantity: number; cents: number | null };
+type CartItem = { title: string; quantity: number; cents: number | null };
 export type CartEvent = {
   id: string;
   visitor: string;
   at: number;
   kind: Kind;
   cents: number | null;
-  items?: PurchaseItem[];
+  items?: CartItem[];
 };
 
 function validAmount(cents: unknown) {
@@ -25,7 +25,7 @@ export function validCartEvent(value: unknown, now: number): value is CartEvent 
   return Object.keys(e).length === (withItems ? 6 : 5) && hash(e.id) && hash(e.visitor) && kinds.includes(e.kind)
     && Number.isSafeInteger(e.at) && e.at >= now - hour && e.at <= now + 60_000
     && validAmount(e.cents)
-    && (!withItems || (e.kind === "purchase" && Array.isArray(e.items) && e.items.length > 0 && e.items.length <= 40
+    && (!withItems || (["cart","start","purchase"].includes(e.kind) && Array.isArray(e.items) && e.items.length > 0 && e.items.length <= 40
       && e.items.every(item => item && Object.keys(item).length === 3
         && typeof item.title === "string" && item.title.length <= 255 && item.title.trim().length > 0
         && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 10000
@@ -38,6 +38,8 @@ export function sarajevo(at: number) {
 const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Sarajevo" });
 
 type Basket = {
+  visitor: string;
+  items?: CartItem[];
   opened: number;
   last: number;
   started: boolean;
@@ -49,12 +51,12 @@ type Basket = {
 
 type ReportEvent = Omit<CartEvent,"id">;
 
-function recoveredProducts(purchases: ReportEvent[]) {
+function productRanking(entries: Pick<ReportEvent,"items"|"visitor"|"cents">[], byBaskets = false) {
   const products = new Map<string, {
     title: string; buyers: Set<string>; orders: number; quantity: number; cents: number | null;
   }>();
   let missingOrders = 0;
-  for (const { items, visitor, cents } of purchases) {
+  for (const { items, visitor, cents } of entries) {
     if (!items?.length) {
       missingOrders++;
       continue;
@@ -84,7 +86,8 @@ function recoveredProducts(purchases: ReportEvent[]) {
     }
   }
   const rows = Array.from(products.values(), ({buyers,...row}) => ({...row, buyers:buyers.size}))
-    .sort((a,b) => b.quantity-a.quantity || b.orders-a.orders || (b.cents??0)-(a.cents??0) || a.title.localeCompare(b.title,"bs"));
+    .sort((a,b) => (byBaskets ? b.orders-a.orders : 0) || b.quantity-a.quantity || b.orders-a.orders ||
+      (b.cents??0)-(a.cents??0) || a.title.localeCompare(b.title,"bs"));
   return {rows, missingOrders, quantity:rows.reduce((sum,r)=>sum+r.quantity,0)};
 }
 
@@ -129,13 +132,15 @@ export function cartReport(events: Iterable<ReportEvent>, now: number, since: st
     if (current && e.kind === "add") added++;
     if (!b) {
       if (e.kind === "remove") continue;
-      b = { opened: e.at, last: e.at, cents: null, started: false, paid: false, abandoned: false, cleared: false };
+      b = { visitor:e.visitor, opened: e.at, last: e.at, cents: null, started: false, paid: false, abandoned: false, cleared: false };
       active.set(e.visitor,b);
       if (current) baskets.push(b);
     }
     if (e.at - b.last >= hour) b.abandoned = true;
     b.last = e.at;
     if (e.kind === "start") b.started = true;
+    // Only a complete snapshot represents the basket. A later edit invalidates it.
+    b.items = e.items;
     // A line delta isn't necessarily the total after quantity discounts.
     if (e.kind === "add" || e.kind === "remove") b.cents = null;
     else if (e.cents !== null) b.cents = e.cents;
@@ -152,6 +157,7 @@ export function cartReport(events: Iterable<ReportEvent>, now: number, since: st
     abandonedCents: open.reduce((s,b) => s + (b.cents ?? 0), 0),
     rate: decided ? 100 * open.length / decided : null,
     recovered: recovered.size, returnedOrders:purchases.length, revenue, unpricedOrders, lastEvent,
-    products: recoveredProducts(purchases)
+    products: productRanking(purchases),
+    abandonedProducts: productRanking(open,true)
   };
 }

@@ -39,7 +39,7 @@ export function writeCartEvent(e: CartEvent, now: number) {
   if (count.n >= 90) return false;
   db.prepare(`INSERT INTO events (id,visitor,at,kind,cents,items) VALUES (?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET items=excluded.items
-    WHERE events.kind='purchase' AND excluded.kind='purchase' AND events.visitor=excluded.visitor
+    WHERE events.kind=excluded.kind AND events.visitor=excluded.visitor
       AND events.cents IS excluded.cents AND events.items IS NULL AND excluded.items IS NOT NULL`)
     .run(Buffer.from(e.id,"hex"),visitor,e.at,e.kind,e.cents,e.items ? JSON.stringify(e.items) : null);
   return true;

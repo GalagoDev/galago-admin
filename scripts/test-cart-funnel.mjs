@@ -42,7 +42,22 @@ for (const items of [[], Array(41).fill(shelf), [null], [{...chair,email:"x"}],
   [item(" ",1,0)], [item("A",0,100)], [item("A",1.5,100)], [item("A",1,-1)]]) {
   assert.equal(validCartEvent({...bundle,items},now),false);
 }
-assert.equal(validCartEvent({...bundle,kind:"cart"},now),false);
+for(const kind of ["visit","add","remove","cart","start"]) {
+  assert.equal(validCartEvent({...bundle,kind},now),kind==="cart"||kind==="start");
+}
+const basket=(ago,items,v,kind="cart")=>({...e(kind,ago,items.reduce((s,i)=>s+i.cents,0),v),items});
+const left=report(basket(5,[chair,shelf]),basket(4,[shelf]),basket(3,[shelf],visitor,"start"),
+  basket(2,[shelf,chair],other),basket(1.5,[shelf,chair],other)).abandonedProducts;
+assert.deepEqual(left,{quantity:6,missingOrders:0,rows:[
+  {title:"Polica",buyers:2,orders:2,quantity:2,cents:9800},
+  {title:"Stolica smeđa",buyers:1,orders:1,quantity:4,cents:30020},
+]});
+assert.equal(report(basket(2,[chair,chair])).abandonedProducts.rows[0].orders,1);
+assert.equal(report(basket(2,[chair]),e("remove",1)).abandonedProducts.missingOrders,1);
+assert.equal(report(basket(2,[chair]),e("cart",1,0)).abandonedProducts.rows.length,0);
+assert.equal(report(basket(2,[chair]),bundle).abandonedProducts.rows.length,0);
+assert.equal(report(basket(.9,[chair])).abandonedProducts.rows.length,0);
+assert.equal(report(basket(28,[chair])).abandonedProducts.rows.length,0);
 const result=report(e("cart",9),e("cart",8,null,other),purchase(7,4900,[shelf],other),
   purchase(6,9800,[shelf,item(" POLICA ",1,null)]),e("add",3),bundle,
   purchase(0,30020,[chair],other));
@@ -73,6 +88,18 @@ await emit(Array(41).fill(line));
 assert.ok(validCartEvent(sent[1],now));
 assert.equal(sent[1].items,undefined);
 assert.equal(sent[0].id,sent[1].id);
+const base={clientId:"guest",id:"cart",timestamp:new Date(now).toISOString()};
+await callbacks["galago:cart_total"]({...base,customData:{...bam(300.2),lines:[["Stolica smeđa","Default Title",4,30020]]}});
+await callbacks.cart_viewed({...base,data:{cart:{cost:{totalAmount:bam(300.2)},lines:[
+  {merchandise:line.variant,quantity:4,cost:{totalAmount:bam(300.2)}}
+]}}});
+await callbacks.checkout_started({...base,data:{checkout:{subtotalPrice:bam(300.2),lineItems:[line]}}});
+for(const event of sent.slice(2)){
+  assert.ok(validCartEvent(event,now));
+  assert.deepEqual(event.items,[chair]);
+}
+await callbacks["galago:cart_total"]({...base,customData:bam(42)});
+assert.equal(sent.at(-1).items,undefined);
 const dir=mkdtempSync(join(tmpdir(),"galago-metrics-"));
 try {
   process.env.STORAGE_DIR = dir;

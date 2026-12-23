@@ -11,33 +11,41 @@ const number = new Intl.NumberFormat("bs-BA", {minimumFractionDigits:2,maximumFr
 const amount = (cents: number, missing: number, total: number) =>
   total > 0 && missing === total ? "Nepoznato" : number.format(cents / 100) + " KM";
 
-function PurchasedProducts({stats}:{stats:ReturnType<typeof readCartMetrics>}) {
-  const {rows, quantity, missingOrders} = stats.products;
-  return <section className="mt-6 border-y border-white/10 py-5" aria-labelledby="purchased-products">
+function ProductRanking({stats,abandoned=false}:{stats:ReturnType<typeof readCartMetrics>;abandoned?:boolean}) {
+  const {rows, quantity, missingOrders} = abandoned ? stats.abandonedProducts : stats.products;
+  const id = abandoned ? "abandoned-products" : "purchased-products";
+  const total = abandoned ? stats.abandoned : stats.returnedOrders;
+  const people = abandoned ? "Posjetioci" : "Kupci";
+  const secondary = abandoned ? "Komada" : "Narudžbe";
+  return <section className="mt-6 border-t border-white/10 pt-5" aria-labelledby={id}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="purchased-products" className="text-base font-semibold">Artikli kupljeni nakon povratka</h2>
+      <h2 id={id} className="text-base font-semibold">{abandoned ? "Artikli u napuštenim korpama" : "Artikli kupljeni nakon povratka"}</h2>
       {rows.length > 0 && <p className="text-sm tabular-nums text-neutral-300">
         Artikli: {rows.length} · Komada: {quantity}
       </p>}
     </div>
-    {!stats.returnedOrders && <p className="mt-3 text-sm text-neutral-400">U ovom periodu nema narudžbi nakon povratka.</p>}
+    {!total && <p className="mt-3 text-sm text-neutral-400">{abandoned ? "U ovom periodu nema napuštenih korpi." : "U ovom periodu nema narudžbi nakon povratka."}</p>}
+    {abandoned && missingOrders > 0 && <p className="mt-2 text-sm text-neutral-400">
+      {rows.length ? `Poznat sadržaj: ${total-missingOrders} od ${total} korpi.` : "Za ove korpe nije zabilježen sadržaj."}
+    </p>}
     {rows.length > 0 && <>
       <div aria-hidden="true" className="mt-5 hidden grid-cols-[1fr_6rem_6rem_6rem_9rem] gap-3 text-right text-xs text-neutral-400 md:grid">
-        <span className="text-left">Artikal</span><span>Komada</span><span>Kupci</span><span>Narudžbe</span><span>Vrijednost</span>
+        <span className="text-left">Artikal</span><span>{abandoned ? "Korpe" : "Komada"}</span><span>{people}</span><span>{secondary}</span><span>Vrijednost</span>
       </div>
       <ol className="mt-2 divide-y divide-white/10">
         {rows.map(row => <li key={row.title} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 py-3 text-sm tabular-nums md:grid-cols-[1fr_6rem_6rem_6rem_9rem] md:text-right">
           <div className="min-w-0 text-left font-medium [overflow-wrap:anywhere]">{row.title}</div>
-          <span className="text-right font-semibold text-emerald-300">{row.quantity}<span className="md:sr-only"> kom.</span></span>
-          <span className="text-xs text-neutral-300 md:text-sm"><span className="md:sr-only">Kupci: </span>{row.buyers}</span>
-          <span className="col-start-1 text-xs text-neutral-300 md:col-auto md:text-sm"><span className="md:sr-only">Narudžbe: </span>{row.orders}</span>
+          {abandoned ? <span className="text-right font-semibold text-orange-300"><span className="md:sr-only">Korpe: </span>{row.orders}</span>
+            : <span className="text-right font-semibold text-emerald-300">{row.quantity}<span className="md:sr-only"> kom.</span></span>}
+          <span className="text-xs text-neutral-300 md:text-sm"><span className="md:sr-only">{people}: </span>{row.buyers}</span>
+          <span className="col-start-1 text-xs text-neutral-300 md:col-auto md:text-sm"><span className="md:sr-only">{secondary}: </span>{abandoned ? row.quantity : row.orders}</span>
           <span className="col-start-2 row-start-2 row-end-4 text-right md:col-auto md:row-auto">
             <span className="sr-only">Vrijednost: </span>{row.cents === null ? "Nepoznato" : amount(row.cents,0,1)}
           </span>
         </li>)}
       </ol>
     </>}
-    {missingOrders > 0 && <p className="mt-3 text-sm text-amber-200">Narudžbe bez podataka o artiklima: {missingOrders} od {stats.returnedOrders}.</p>}
+    {!abandoned && missingOrders > 0 && <p className="mt-3 text-sm text-amber-200">Narudžbe bez podataka o artiklima: {missingOrders} od {total}.</p>}
   </section>;
 }
 
@@ -90,9 +98,11 @@ export default async function Baskets({searchParams}:{searchParams:Promise<{days
             <div className="h-full bg-orange-400" style={{width:(stats.rate??0)+"%"}}/>
           </div>
           <p className="my-3 text-sm text-neutral-300">Napuštene: {stats.abandoned} · Završene iz otvorenih korpi: {stats.converted} · Još aktivne: {stats.pending}</p>
-          <PurchasedProducts stats={stats}/>
+          <ProductRanking stats={stats}/>
+          <ProductRanking stats={stats} abandoned/>
           <details className="my-5 text-sm leading-relaxed text-neutral-400">
             <summary className="cursor-pointer text-neutral-200">Obračun i obuhvat</summary>
+            <p className="mt-3">Artikli u napuštenim korpama rangirani su po broju korpi, ne po broju komada. Računa se posljednji zabilježeni sadržaj. Starije korpe bez stavki nisu uključene u rangiranje.</p>
             <p className="mt-3">Jedan preglednik računa se kao jedan posjetilac. Mjerenje počinje povezivanjem sa Shopifyjem. Događaji koje preglednik ne pošalje nisu uključeni.</p>
             <p className="mt-2">Stopa je udio napuštenih među napuštenim i završenim korpama otvorenim u periodu. Prazne korpe se isključuju. Nakon 60 minuta bez promjene nezavršena korpa je napuštena. Iznos je vrijednost artikala bez dostave.</p>
             <p className="mt-2">Narudžbe se broje po danu kupovine. Povratak je kupovina u istom pregledniku nakon pauze od najmanje sat vremena, uz povezivanje do sedam dana od zadnje aktivnosti u korpi. Iznos je vrijednost artikala, ne potvrđena naplata. Povratak nije nužno rezultat emaila ili oglasa.</p>

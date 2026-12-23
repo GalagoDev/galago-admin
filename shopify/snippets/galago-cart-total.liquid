@@ -1,0 +1,96 @@
+{{ 'galago-cart.css' | asset_url | stylesheet_tag }}
+{%- capture galago_lines -%}
+  [{%- if cart.items.size <= 40 -%}
+    {%- for row in cart.items -%}
+      [{{ row.product.title | json }},{{ row.variant.title | json }},{{ row.quantity | json }},{{ row.final_line_price | json }}]{% unless forloop.last %},{% endunless %}
+    {%- endfor -%}
+  {%- endif -%}]
+{%- endcapture -%}
+<galago-cart-value hidden data-cents="{{ cart.total_price }}" data-currency="{{ cart.currency.iso_code | default: shop.currency }}"
+  data-lines="{{ galago_lines | escape }}"
+  data-count-label="{% if cart != empty %}{{ 'general.cart.item_count' | t: count: cart.item_count | escape }}{% endif %}"></galago-cart-value>
+<script>
+  // Section replacements update the whole basket, including any quantity discount.
+  if (!customElements.get('galago-cart-value')) {
+    let ready = false;
+    customElements.define('galago-cart-value', class extends HTMLElement {
+      connectedCallback() {
+        const badge = this.closest('.main-cart')?.querySelector('[data-gg-cart-count]');
+        if (badge) {
+          badge.textContent = this.dataset.countLabel;
+          badge.hidden = !this.dataset.countLabel;
+        }
+        if (!ready) return;
+        setTimeout(() => {
+          if (this.isConnected && this.dataset.currency === 'BAM') {
+            window.Shopify?.analytics?.publish?.('galago:cart_total', {
+              amount: Number(this.dataset.cents) / 100, currencyCode: 'BAM',
+              lines: JSON.parse(this.dataset.lines || '[]')
+            });
+          }
+        }, 300);
+      }
+    });
+    ready = true;
+  }
+</script>
+{%- unless cart == empty -%}
+  {%- liquid
+    assign currency = cart.currency.iso_code | default: shop.currency
+    assign known = true
+    for item in cart.items
+      assign grams = item.grams | default: 0
+      if item.requires_shipping and grams <= 0
+        assign known = false
+        break
+      endif
+    endfor
+    assign shipping = 0
+    if cart.requires_shipping
+      if cart.total_weight <= 20000
+        assign shipping = 1200
+      elsif cart.total_weight <= 40000
+        assign shipping = 2000
+      else
+        assign shipping = 3000
+      endif
+    endif
+  -%}
+  <div class="gg-bill" role="status" aria-live="polite" aria-atomic="true">
+    {% for discount in cart.cart_level_discount_applications %}
+      <div class="gg-bill__row gg-bill__saving">
+        <span>{{ discount.title | escape }}</span><span>-{{ discount.total_allocated_amount | money }}</span>
+      </div>
+    {% endfor %}
+    <div class="gg-bill__row">
+      <span>{% if cart.total_discount > 0 %}Artikli nakon popusta{% else %}Artikli{% endif %}</span>
+      <span>{{ cart.total_price | money }}</span>
+    </div>
+    {% if currency == 'BAM' and known %}
+      {% if cart.requires_shipping %}
+        <div class="gg-bill__row">
+          <a href="{{ shop.shipping_policy.url }}">Dostava</a>
+          <span>{{ shipping | money }}</span>
+        </div>
+        {%- liquid
+          assign weight_kg = cart.total_weight | divided_by: 1000.0 | round: 3
+          assign remaining_grams = cart.total_weight | modulo: 1000
+          if remaining_grams == 0
+            assign weight_kg = weight_kg | round
+          endif
+        -%}
+        <small class="gg-bill__row">
+          <span>Težina pošiljke</span>
+          <span>{{ weight_kg | replace: '.', ',' }} kg</span>
+        </small>
+      {% endif %}
+      <div class="gg-bill__row gg-bill__total">
+        <strong>Ukupno za platiti</strong>
+        <strong>{{ cart.total_price | plus: shipping | money }}</strong>
+      </div>
+    {% else %}
+      <small>Tačan iznos <a href="{{ shop.shipping_policy.url }}">dostave</a> i ukupan iznos vidjet ćete prije potvrde narudžbe.</small>
+    {% endif %}
+    {% if cart.taxes_included %}<small>Porez je uključen.</small>{% endif %}
+  </div>
+{%- endunless -%}

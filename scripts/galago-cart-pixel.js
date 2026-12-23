@@ -13,13 +13,14 @@ function products(lines) {
   if (!Array.isArray(lines) || !lines.length || lines.length > 40) return;
   const items = [];
   for (const line of lines) {
-    const product = (line?.variant?.product?.title || line?.title || "").trim();
-    const variant = (line?.variant?.title || "").trim();
+    const sku = line?.variant || line?.merchandise;
+    const product = (sku?.product?.title || line?.title || "").trim();
+    const variant = (sku?.title || "").trim();
     const quantity = line?.quantity;
     if (!product || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 10000) return;
     const title = variant && variant !== "Default Title" && variant !== product ? product + " - " + variant : product;
     if (title.length > 255) return;
-    items.push({title, quantity, cents:price(line.finalLinePrice)});
+    items.push({title, quantity, cents:price(line.finalLinePrice || line.cost?.totalAmount)});
   }
   return items;
 }
@@ -37,9 +38,15 @@ async function record(e, kind, value, key, items) {
 analytics.subscribe("page_viewed", e => record(e,"visit"));
 analytics.subscribe("product_added_to_cart", e => record(e,"add"));
 analytics.subscribe("product_removed_from_cart", e => record(e,"remove"));
-analytics.subscribe("cart_viewed", e => record(e,"cart",e.data.cart?.cost?.totalAmount));
-analytics.subscribe("galago:cart_total", e => record(e,"cart",e.customData));
-analytics.subscribe("checkout_started", e => record(e,"start",e.data.checkout?.subtotalPrice));
+analytics.subscribe("cart_viewed", e => record(e,"cart",e.data.cart?.cost?.totalAmount,null,products(e.data.cart?.lines)));
+analytics.subscribe("galago:cart_total", e => {
+  const lines = Array.isArray(e.customData?.lines) ? e.customData.lines.map(row => ({
+    title:row?.[0], variant:{title:row?.[1]}, quantity:row?.[2],
+    finalLinePrice:{currencyCode:"BAM",amount:row?.[3] / 100}
+  })) : null;
+  return record(e,"cart",e.customData,null,products(lines));
+});
+analytics.subscribe("checkout_started", e => record(e,"start",e.data.checkout?.subtotalPrice,null,products(e.data.checkout?.lineItems)));
 analytics.subscribe("checkout_completed", e => {
   const c = e.data.checkout;
   return record(e,"purchase",c?.subtotalPrice,c?.order?.id || c?.token,products(c?.lineItems));
