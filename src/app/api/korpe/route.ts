@@ -2,6 +2,7 @@ import { validCartEvent } from "@/lib/cart-funnel";
 import { writeCartEvent } from "@/lib/cart-metrics";
 
 export const runtime = "nodejs";
+const maxBytes = 16 * 1024;
 const origins = new Set(["https://www.galago.ba","https://galago.ba","https://wktcnu-i5.myshopify.com","https://checkout.shopify.com","null"]);
 function reply(status: number) {
   return new Response(null, { status, headers: {
@@ -21,21 +22,25 @@ export async function POST(request: Request) {
   const now = Date.now();
   if (now - minute >= 60000) { minute = now; requests = 0; }
   if (++requests > 1000) return reply(429);
-  if (!request.body || Number(request.headers.get("content-length")) > 512) return reply(413);
+  if (!request.body || Number(request.headers.get("content-length")) > maxBytes) return reply(413);
   const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8",{fatal:true});
+  let bytes = 0;
   let text = "";
   try {
     while (true) {
       const part = await reader.read();
       if (part.done) break;
-      if (text.length + part.value.byteLength > 512) {
+      bytes += part.value.byteLength;
+      if (bytes > maxBytes) {
         await reader.cancel();
         return reply(413);
       }
-      text += Buffer.from(part.value).toString("ascii");
+      text += decoder.decode(part.value,{stream:true});
     }
-    const event: unknown = JSON.parse(text);
+    const event: unknown = JSON.parse(text + decoder.decode());
     if (!validCartEvent(event,now)) return reply(422);
+    if (bytes > 512 && !event.items) return reply(413);
     try {
       return reply(writeCartEvent(event,now) ? 204 : 429);
     } catch {

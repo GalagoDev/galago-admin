@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import Database from "better-sqlite3";
+import vm from "node:vm";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cartReport, day, hour, sarajevo, validCartEvent } from "../src/lib/cart-funnel.ts";
@@ -29,13 +31,64 @@ assert.equal(report(e("cart",25,3000),e("purchase",0,3000)).recovered,1);
 assert.equal(report(e("cart",8*day/hour,3000),e("purchase",0,3000)).recovered,0);
 assert.equal(report(e("add",2)).missing,1);
 assert.equal(report(e("purchase",0,3000)).baskets,0);
+const item=(title,quantity,cents)=>({title,quantity,cents});
+const purchase=(ago,cents,items,v)=>({...e("purchase",ago,cents,v),items});
+const chair=item("Stolica smeđa",4,30020);
+const shelf=item("Polica",1,4900);
+const other="b".repeat(64);
+const bundle=purchase(0,34920,[chair,shelf]);
+assert.ok(validCartEvent(bundle,now));
+for (const items of [[], Array(41).fill(shelf), [null], [{...chair,email:"x"}],
+  [item(" ",1,0)], [item("A",0,100)], [item("A",1.5,100)], [item("A",1,-1)]]) {
+  assert.equal(validCartEvent({...bundle,items},now),false);
+}
+assert.equal(validCartEvent({...bundle,kind:"cart"},now),false);
+const result=report(e("cart",9),e("cart",8,null,other),purchase(7,4900,[shelf],other),
+  purchase(6,9800,[shelf,item(" POLICA ",1,null)]),e("add",3),bundle,
+  purchase(0,30020,[chair],other));
+assert.deepEqual([result.recovered,result.returnedOrders,result.revenue],[2,3,49620]);
+assert.deepEqual(result.products,{quantity:8,missingOrders:0,rows:[
+  {title:"Polica",quantity:4,buyers:2,orders:3,cents:19600},
+  {title:"Stolica smeđa",quantity:4,buyers:1,orders:1,cents:30020}
+]});
+assert.equal(report(e("cart",2),purchase(0,30000,[chair,shelf])).products.rows[0].cents,null);
+assert.equal(report(e("cart",2),purchase(0,4000,[shelf])).products.rows[0].cents,4000);
+assert.equal(report(e("add",2),e("purchase",0,500)).products.missingOrders,1);
+assert.equal(report(e("cart",26),purchase(25,4900,[shelf])).products.rows.length,0);
+assert.equal(report(e("add",.9),bundle).products.rows.length,0);
+
+const callbacks={}, sent=[];
+vm.runInNewContext(readFileSync(new URL("./galago-cart-pixel.js", import.meta.url),"utf8"), {
+  TextEncoder,crypto:globalThis.crypto,analytics:{subscribe:(name,fn)=>callbacks[name]=fn},
+  fetch:(_,options)=>sent.push(JSON.parse(options.body))
+});
+const bam=amount=>({amount,currencyCode:"BAM"});
+const emit=lines=>callbacks.checkout_completed({clientId:"guest",id:"event",timestamp:new Date(now).toISOString(),
+  data:{checkout:{order:{id:"123"},subtotalPrice:bam(300.20),lineItems:lines}}});
+const line={quantity:4,variant:{product:{title:"Stolica smeđa"},title:"Default Title"},finalLinePrice:bam(300.20),properties:["private"]};
+await emit([line]);
+assert.ok(validCartEvent(sent[0],now));
+assert.deepEqual(sent[0].items,[chair]);
+await emit(Array(41).fill(line));
+assert.ok(validCartEvent(sent[1],now));
+assert.equal(sent[1].items,undefined);
+assert.equal(sent[0].id,sent[1].id);
 const dir=mkdtempSync(join(tmpdir(),"galago-metrics-"));
 try {
   process.env.STORAGE_DIR = dir;
+  mkdirSync(join(dir,"data"));
+  const old=new Database(join(dir,"data","cart-metrics.sqlite"));
+  old.exec("CREATE TABLE events (id BLOB PRIMARY KEY,visitor BLOB NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,cents INTEGER) WITHOUT ROWID");
+  old.prepare("INSERT INTO events VALUES(?,?,?,?,?)").run(Buffer.alloc(32,255),Buffer.from(visitor,"hex"),now-2*hour,"cart",19900);
+  old.close();
   const {writeCartEvent,readCartMetrics}=await import("../src/lib/cart-metrics.ts");
   const order=e("purchase",0,19900);
   writeCartEvent(order,now);
-  writeCartEvent(order,now);
+  writeCartEvent({...order,visitor:other,items:[shelf]},now);
+  assert.equal(readCartMetrics(1,now).products.missingOrders,1);
+  writeCartEvent({...order,items:[item("Škaf",2,19900)]},now);
+  writeCartEvent({...order,items:[shelf]},now);
   assert.equal(readCartMetrics(1,now).orders,1);
+  assert.deepEqual(readCartMetrics(1,now).products.rows,[{title:"Škaf",buyers:1,orders:1,quantity:2,cents:19900}]);
 } finally {rmSync(dir,{recursive:true,force:true})}
 console.log("Cart funnel and deduplication: OK");

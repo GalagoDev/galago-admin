@@ -3,21 +3,33 @@ export const day = 24 * hour;
 const windowMs = 7 * day;
 const kinds = ["visit", "add", "remove", "cart", "start", "purchase"] as const;
 type Kind = typeof kinds[number];
+type PurchaseItem = { title: string; quantity: number; cents: number | null };
 export type CartEvent = {
   id: string;
   visitor: string;
   at: number;
   kind: Kind;
   cents: number | null;
+  items?: PurchaseItem[];
 };
+
+function validAmount(cents: unknown) {
+  return cents === null || (typeof cents === "number" && Number.isSafeInteger(cents) && cents >= 0 && cents < 100_000_000);
+}
 
 export function validCartEvent(value: unknown, now: number): value is CartEvent {
   if (!value || typeof value !== "object") return false;
   const e = value as CartEvent;
   const hash = (id: string) => typeof id === "string" && /^[a-f0-9]{64}$/.test(id);
-  return Object.keys(e).length === 5 && hash(e.id) && hash(e.visitor) && kinds.includes(e.kind)
+  const withItems = Object.hasOwn(e,"items");
+  return Object.keys(e).length === (withItems ? 6 : 5) && hash(e.id) && hash(e.visitor) && kinds.includes(e.kind)
     && Number.isSafeInteger(e.at) && e.at >= now - hour && e.at <= now + 60_000
-    && (e.cents === null || (Number.isSafeInteger(e.cents) && e.cents >= 0 && e.cents < 100_000_000));
+    && validAmount(e.cents)
+    && (!withItems || (e.kind === "purchase" && Array.isArray(e.items) && e.items.length > 0 && e.items.length <= 40
+      && e.items.every(item => item && Object.keys(item).length === 3
+        && typeof item.title === "string" && item.title.length <= 255 && item.title.trim().length > 0
+        && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 10000
+        && validAmount(item.cents))));
 }
 
 export function sarajevo(at: number) {
@@ -35,12 +47,54 @@ type Basket = {
   cleared: boolean;
 };
 
+type ReportEvent = Omit<CartEvent,"id">;
+
+function recoveredProducts(purchases: ReportEvent[]) {
+  const products = new Map<string, {
+    title: string; buyers: Set<string>; orders: number; quantity: number; cents: number | null;
+  }>();
+  let missingOrders = 0;
+  for (const { items, visitor, cents } of purchases) {
+    if (!items?.length) {
+      missingOrders++;
+      continue;
+    }
+    const lines = items.map(item => ({...item, title:item.title.normalize().trim().replace(/\s+/g," ")}));
+    const singleProduct = lines.every(line => line.title.toLowerCase() === lines[0].title.toLowerCase());
+    const seen = new Set<string>();
+    // A checkout discount can make the sum of line prices differ from the subtotal.
+    // Never assign the whole basket to each product or guess how to split a discount.
+    const priced = cents !== null && items.every(item => item.cents !== null)
+      && items.reduce((sum,item) => sum + (item.cents ?? 0),0) === cents;
+    for (const item of lines) {
+      const title = item.title;
+      const key = title.toLowerCase();
+      let row = products.get(key);
+      if (!row) {
+        row = {title, buyers:new Set(), orders:0, quantity:0, cents:0};
+        products.set(key,row);
+      }
+      row.buyers.add(visitor);
+      row.quantity += item.quantity;
+      const firstLine = !seen.has(key);
+      if (firstLine) row.orders++;
+      seen.add(key);
+      const value = singleProduct ? (firstLine ? cents : 0) : (priced ? item.cents : null);
+      row.cents = value === null || row.cents === null ? null : row.cents + value;
+    }
+  }
+  const rows = Array.from(products.values(), ({buyers,...row}) => ({...row, buyers:buyers.size}))
+    .sort((a,b) => b.quantity-a.quantity || b.orders-a.orders || (b.cents??0)-(a.cents??0) || a.title.localeCompare(b.title,"bs"));
+  return {rows, missingOrders, quantity:rows.reduce((sum,r)=>sum+r.quantity,0)};
+}
+
 // Use a cohort of baskets opened in the period. Returns are matched within the same browser.
-export function cartReport(events: Iterable<CartEvent>, now: number, since: string) {
+export function cartReport(events: Iterable<ReportEvent>, now: number, since: string) {
   const visitors = new Set<string>(), recovered = new Set<string>();
+  const purchases: ReportEvent[] = [];
   const active = new Map<string, Basket>();
   const baskets: Basket[] = [];
-  let orders = 0, returnedOrders = 0, revenue = 0, unpricedOrders = 0, added = 0, lastEvent = 0;
+  let orders = 0, revenue = 0, unpricedOrders = 0, added = 0, lastEvent = 0;
   const start = Date.parse(since + "T00:00:00Z");
   const inRange = (at: number) => at >= start || (at >= start - 2 * hour && sarajevo(at) >= since);
   for (const e of events) {
@@ -59,7 +113,7 @@ export function cartReport(events: Iterable<CartEvent>, now: number, since: stri
         b.paid = true;
         if (current && (b.abandoned || e.at - b.last >= hour)) {
           recovered.add(e.visitor);
-          returnedOrders++;
+          purchases.push(e);
           if (e.cents === null) unpricedOrders++;
           else revenue += e.cents;
         }
@@ -97,6 +151,7 @@ export function cartReport(events: Iterable<CartEvent>, now: number, since: stri
     missing: open.filter(b => b.cents === null).length,
     abandonedCents: open.reduce((s,b) => s + (b.cents ?? 0), 0),
     rate: decided ? 100 * open.length / decided : null,
-    recovered: recovered.size, returnedOrders, revenue, unpricedOrders, lastEvent
+    recovered: recovered.size, returnedOrders:purchases.length, revenue, unpricedOrders, lastEvent,
+    products: recoveredProducts(purchases)
   };
 }
