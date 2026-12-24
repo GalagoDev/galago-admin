@@ -40,6 +40,8 @@ const order=i=>({sheetRowNumber:i,rowNumber:i,primalac:"Test "+i,brojTelefona:"0
   dop:"1",zamjena:"0",grad:"71000",adresa:"Test bb",riskReview:"",appStatus:"",deliveredChecked:false});
 const preview=(rows,risks={})=>dispatchPreview(rows,[{name:"Sarajevo",zip:"71000"}],risks);
 const exchangesSent=[];
+const packageCounts=new Map();
+let labelResponse,shipmentDetails;
 let sends=0,commits=0,reprints=0,fail="",hit=[],sender="Galago d.o.o.",id=100;
 const mock=async(url,init)=>{
   assert.equal(url.origin,"https://api.expressone.ba");
@@ -54,7 +56,7 @@ const mock=async(url,init)=>{
     assert.equal(body.SenderID,43);
     assert.equal(body.Cosignee.Telephone,"38761000000");
     assert.equal(body.Cosignee.Zipcode,"71000");
-    assert.equal(body.NumberOfCollies,2);
+    assert.equal(body.NumberOfCollies,packageCounts.get(body.Ref2)??2);
     assert.equal(body.ReturnDocument,false);
     assert.equal(body.DeliveryRemark,undefined);
     assert.equal(body.Remark,"Test");
@@ -75,7 +77,12 @@ const mock=async(url,init)=>{
   if(route==="/commitshipments"||route==="/reprintlabels"){
     if(route==="/commitshipments")commits++;else reprints++;
     assert.equal(url.searchParams.get("layoutid"),"14");
+    if(labelResponse)return ok(labelResponse);
     return ok({labelsbase64:Buffer.from("%PDF-1.4\n%%EOF").toString("base64"),numberOfLabels:fail==="labels"?1:body.length*2});
+  }
+  if(route==="/shipmentsbyid"){
+    assert.deepEqual(body,shipmentDetails.map(r=>r.ShipmentID));
+    return ok({data:shipmentDetails});
   }
   throw Error("Unexpected carrier call");
 };
@@ -132,10 +139,11 @@ const mock=async(url,init)=>{
   assert.deepEqual([commits,reprints],[1,1]);
   // Exercise the same server action and successive confirmation tokens as the UI.
   hit=[];
-  const batch=Array.from({length:18},(_,i)=>order(101+i));
+  const batch=Array.from({length:18},(_,i)=>({...order(101+i),brojPaketa:i<5?"2":"1"}));
   const swaps=[batch[1],batch[9],batch[17]];
   swaps.forEach((r,i)=>Object.assign(r,{zamjena:["1","1,00","1.00"][i],otkupnina:"0.00"}));
   assert.equal(preview(batch).filter(r=>!r.problems).length,18);
+  for(const row of preview(batch))packageCounts.set(row.ref,Number(row.order.brojPaketa));
   const expectedSwaps=preview(swaps).map(r=>r.ref);
   const {createCourierWorkbook}=require("../src/lib/courier-workbook.ts");
   const xlsx=require("xlsx");
@@ -170,6 +178,40 @@ const mock=async(url,init)=>{
   assert.equal((await submitOrders(initial)).error,"changed");
   assert.equal(sends-totalSent,18);
   assert.equal(commits,1);
+  // Live layout 14: 18 IDs, 23 parcels, 6 pages, no numberOfLabels field.
+  const submitted=dispatchHistory(cycle).filter(r=>r.phase==="created");
+  const labelRefs=submitted.map(r=>r.ref);
+  const {PDFDocument}=require("pdf-lib");
+  const doc=await PDFDocument.create();
+  for(let i=0;i<6;i++)doc.addPage();
+  const labelData=submitted.map(r=>({ShipmentID:r.shipment}));
+  labelResponse={data:labelData,labelsbase64:Buffer.from(await doc.save()).toString("base64")};
+  const parcel=i=>({FullCargoID:"070005"+String(i).padStart(10,"0"),Events:[]});
+  shipmentDetails=submitted.map((r,i)=>({
+    ShipmentID:r.shipment,Ref2:r.ref,Client:{ClientID:100},Sender:{Name:"Galago"},IsPrinted:true,
+    IsCanceled:false,IsPickup:false,IsReturnDocument:false,IsMaster:r.expected===2,Events:[],
+    ...(r.expected===2?{Collies:[parcel(i*2),parcel(i*2+1)]}:parcel(i*2)),
+  }));
+  assert.equal(submitted.reduce((n,r)=>n+r.expected,0),23);
+  labelResponse.data=[labelData[1],...labelData.slice(1)];
+  await assert.rejects(commitDispatch(labelRefs,client,false),/Unexpected label IDs/);
+  labelResponse.data=labelData;
+  shipmentDetails[0].IsPrinted=false;
+  await assert.rejects(commitDispatch(labelRefs,client,true),/Unconfirmed shipment labels/);
+  shipmentDetails[0].IsPrinted=true;
+  const firstMaster=shipmentDetails.find(r=>r.IsMaster);
+  const secondParcel=firstMaster.Collies.pop();
+  await assert.rejects(commitDispatch(labelRefs,client,true),/Unconfirmed shipment labels/);
+  firstMaster.Collies.push(secondParcel);
+  doc.removePage(5);
+  const completePDF=labelResponse.labelsbase64;
+  labelResponse.labelsbase64=Buffer.from(await doc.save()).toString("base64");
+  await assert.rejects(commitDispatch(labelRefs,client,true),/Incomplete label PDF/);
+  labelResponse.labelsbase64=completePDF;
+  await commitDispatch(labelRefs,client,true);
+  assert.equal(dispatchHistory(cycle).filter(r=>r.phase==="ready").length,20);
+  assert.equal(commits,2);
+  assert.equal(sends-totalSent,18);
   // Poll a private, empty inbox. A webhook can arrive between polls.
   const Database=require("better-sqlite3");
   const {saveScans,shipmentsFor}=require("../src/lib/delivery-events.ts");

@@ -82,7 +82,7 @@ export default async function ExpressOnePage({searchParams}:{searchParams:Promis
         </div>)}
       </div>
     </section>
-    {submitted.length>0 && <section><h2 className="font-semibold">Express One · {submitted.length}</h2>
+    {submitted.length>0 && <section><h2 className="font-semibold">Express One · Pošiljke: {submitted.length} · Paketi: {submitted.reduce((sum,r)=>sum+r.expected,0)}</h2>
       {submitted.map(r=><div key={r.ref} className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 py-3 text-sm">
         <div>{byKey.get(r.row_key)||r.ref}<p className="text-xs text-neutral-400">{r.ref}{r.shipment?" · #"+r.shipment:""}</p></div>
         <span className={r.phase==="creating"||r.phase==="committing"?"text-amber-200":"text-emerald-300"}>{stateLabel[r.phase]}</span>
@@ -94,7 +94,7 @@ export default async function ExpressOnePage({searchParams}:{searchParams:Promis
           const group=submitted.filter(r=>(r.label_id||r.cycle)===id && r.phase!=="creating").slice(0,250);
           const phase=group[0]?.phase;
           if(!phase) return null;
-          if(phase==="ready") return <a className={button} key={id} href={"/orders/express-one/labels/"+id}><Download size={15}/>PDF etikete ({group.length})</a>;
+          if(phase==="ready") return <a className={button} key={id} href={"/orders/express-one/labels/"+id}><Download size={15}/>PDF etikete ({group.reduce((sum,r)=>sum+r.expected,0)})</a>;
           return client && <form key={id} action={printLabels}>
             {group.map(row=><input key={row.ref} type="hidden" name="ref" value={row.ref}/>)}
             <button name="mode" value={phase==="committing"?"reprint":"commit"} className={button}><Printer size={15}/>

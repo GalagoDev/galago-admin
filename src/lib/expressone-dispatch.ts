@@ -5,6 +5,7 @@ import { deliveryRefs, exportIdentity } from "./order-exports";
 import { courierOrderKey } from "./courier-status";
 import { isActiveOrderRow, type SheetOrderRow } from "./google-sheets";
 import { type ExpressClient, ExpressValidation } from "./expressone-live";
+import { carrierRecords } from "./expressone-tracking";
 import { type Place } from "./expressone-pilot";
 import { confirmedOffice, courierStreet, deliveryProblem } from "./postal-validation";
 import { sheetPostalReview } from "./sheet-postal-review";
@@ -145,6 +146,26 @@ export async function reconcileDispatch(ref:string,client:ExpressClient) {
   created(ref,hit.shipmentID??hit.ShipmentID);
 }
 
+// Production can return one ID per shipment but no label count. A shipment
+// can contain multiple parcels; layout 14 has four labels per A4 page.
+async function confirmLabelBatch(rows:Dispatch[],client:ExpressClient,data:unknown,pdf:Buffer,expected:number) {
+  if (!Array.isArray(data) || data.length!==rows.length) throw new Error("Missing label IDs");
+  const ids=new Set(data.map(entry=>entry?.ShipmentID));
+  if (ids.size!==rows.length || rows.some(row=>!ids.has(row.shipment))) throw new Error("Unexpected label IDs");
+  const {PDFDocument}=await import("pdf-lib");
+  const document=await PDFDocument.load(pdf);
+  if (document.getPageCount()!==Math.ceil(expected/4)) throw new Error("Incomplete label PDF");
+  const details=await client.call("shipmentsbyid",rows.map(r=>r.shipment));
+  if (!Array.isArray(details.data) || details.data.length!==rows.length) throw new Error("Missing shipments");
+  const {summaries}=carrierRecords(details.data,client.clientId);
+  const printed=new Map(details.data.filter(r=>r.IsPrinted===true).map(r=>[r.ShipmentID,r.Ref2]));
+  for (const row of rows) {
+    const shipment=summaries.get(String(row.shipment));
+    if (printed.get(row.shipment)!==row.ref || !shipment || shipment.cancelled || shipment.expected!==row.expected)
+      throw new Error("Unconfirmed shipment labels");
+  }
+}
+
 export async function commitDispatch(refs:string[],client:ExpressClient,reprint:boolean) {
   if (!refs.length || refs.length>250 || new Set(refs).size!==refs.length) throw new Error("Invalid selection");
   const db=getDb(), batch=randomUUID();
@@ -165,7 +186,8 @@ export async function commitDispatch(refs:string[],client:ExpressClient,reprint:
   const pdf=Buffer.from(result.labelsbase64||"","base64");
   const expected=rows.reduce((sum,r)=>sum+r.expected,0);
   if (!pdf.subarray(0,5).equals(Buffer.from("%PDF-")) || !pdf.subarray(-1024).includes(Buffer.from("%%EOF")) ||
-      result.numberOfLabels!==expected) throw new Error("Unconfirmed label batch");
+      (result.numberOfLabels!=null && result.numberOfLabels!==expected)) throw new Error("Unconfirmed label batch");
+  if (result.numberOfLabels==null) await confirmLabelBatch(rows,client,result.data,pdf,expected);
   db.transaction(()=>{
     const update=db.prepare("UPDATE express_dispatch SET phase='ready' WHERE label_id=? AND phase='committing'").run(batch);
     if (update.changes!==rows.length) throw new Error("Label batch changed");
