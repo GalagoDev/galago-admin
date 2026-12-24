@@ -73,6 +73,7 @@ export default async function ExpressOnePage({searchParams}:{searchParams:Promis
       <div className="mt-4 divide-y divide-white/10 border-y border-white/10">
         {batch?.preview.map(r=><div key={r.order.sheetRowNumber} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
           <div className="min-w-0 break-words"><strong>{r.order.primalac}</strong>
+            {r.body.ReturnDelivered && <span className="ml-2 text-xs font-medium text-sky-200">Zamjena</span>}
             <p className="text-neutral-400">{r.body.Cosignee.Zipcode} {r.body.Cosignee.City} · {r.order.artikal}</p></div>
           <div className="sm:text-right">
             {r.problems?<p className="text-amber-200">{r.problems}</p>:<p>{r.body.NumberOfCollies} pak. · {money.format(r.body.CODValue)} KM</p>}

@@ -45,6 +45,7 @@ export function prepareDispatch(order:SheetOrderRow, places:Place[], review:bool
   const cod=money(row.otkupnina), value=money(row.vrijednostPosiljke);
   const name=row.primalac.trim(), street=courierStreet(row).trim(), item=row.artikal.trim();
   const dop=Number(row.dop.replace(",","."));
+  const exchange=Number(row.zamjena.trim().replace(",","."));
   const problems=[
     (review || order.repeatReason || !isActiveOrderRow(order)) && "Provjera kupca",
     (name.length<2 || name.length>35) && "Ime primaoca",
@@ -55,7 +56,7 @@ export function prepareDispatch(order:SheetOrderRow, places:Place[], review:bool
     !Number.isFinite(cod) && "Otkupnina",
     !Number.isFinite(value) && "Vrijednost pošiljke",
     (!row.dop.trim() || ![0,1].includes(dop)) && "DOP",
-    Number(row.zamjena.replace(",","."))!==0 && "Zamjena · Excel",
+    ![0,1].includes(exchange) && "Zamjena (0 ili 1)",
   ].filter(Boolean).join(" · ");
   const id=exportIdentity(order), key=courierOrderKey(order), ref=deliveryRefs([order])[0];
   const body={
@@ -64,6 +65,7 @@ export function prepareDispatch(order:SheetOrderRow, places:Place[], review:bool
     NumberOfCollies:count, Ref1:item.slice(0,35), Ref2:ref, Remark:item.slice(0,150),
     CODValue:cod, CODCurrency:0, InsuranceValue:value, InsuranceCurrency:0,
     DopService:dop===1, IsSenderNonCustomer:false, CosigneeNotifyType:0, ReturnDocument:false, UnitAmount:0,
+    ReturnDelivered:exchange===1,
   };
   return {order,id,key,ref,body,problems};
 }

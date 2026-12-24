@@ -38,7 +38,10 @@ permits retry. A timeout leaves the item locked across both API and Excel;
 use Provjeri kod kurira to look up the reference, never blindly repeat a POST.
 If no unique unprinted shipment is returned, reconcile directly with the carrier.
 Excel downloads for the same order prevent API dispatch, even if the workbook
-was not subsequently uploaded. Exchanges stay on the Excel path.
+was not subsequently uploaded. A sheet value of Zamjena = 1 requests
+ReturnDelivered without adding any courier notes. This is distinct from
+ReturnDocument (signed documents). An accepted
+request or printed label alone is not proof of collection.
 
 The separate label action commits shipments; no pickup request is made.
 After an uncertain commit only reprintlabels is allowed. Label PDFs are private,

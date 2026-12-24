@@ -39,6 +39,7 @@ const order=i=>({sheetRowNumber:i,rowNumber:i,primalac:"Test "+i,brojTelefona:"0
   sourceId:"test:"+i,dateLabel:period.endLabel,brojPaketa:"2.00",otkupnina:"1,149.99",vrijednostPosiljke:"1099,99",
   dop:"1",zamjena:"0",grad:"71000",adresa:"Test bb",riskReview:"",appStatus:"",deliveredChecked:false});
 const preview=(rows,risks={})=>dispatchPreview(rows,[{name:"Sarajevo",zip:"71000"}],risks);
+const exchangesSent=[];
 let sends=0,commits=0,reprints=0,fail="",hit=[],sender="Galago d.o.o.",id=100;
 const mock=async(url,init)=>{
   assert.equal(url.origin,"https://api.expressone.ba");
@@ -54,7 +55,16 @@ const mock=async(url,init)=>{
     assert.equal(body.Cosignee.Telephone,"38761000000");
     assert.equal(body.Cosignee.Zipcode,"71000");
     assert.equal(body.NumberOfCollies,2);
-    assert.equal(body.CODValue,1149.99);
+    assert.equal(body.ReturnDocument,false);
+    assert.equal(body.DeliveryRemark,undefined);
+    assert.equal(body.Remark,"Test");
+    if(body.ReturnDelivered){
+      assert.equal(body.CODValue,0);
+      exchangesSent.push(body.Ref2);
+    }else{
+      assert.equal(body.ReturnDelivered,false);
+      assert.equal(body.CODValue,1149.99);
+    }
     assert.equal(body.InsuranceValue,1099.99);
     assert.equal(body.DopService,true);
     assert.match(body.Ref2,/^G[A-F0-9]{18}$/);
@@ -84,7 +94,7 @@ const mock=async(url,init)=>{
   const [one,two,three,four]=preview(rows);
   assert.ok(!one.problems);
   assert.notEqual(confirmation(cycle,client,[one]),confirmation(cycle,client,[two]));
-  for(const blocked of [{zamjena:"1"},{brojPaketa:"0"},{otkupnina:"nepoznato"},{brojTelefona:"061"},{adresa:""},{appStatus:"duplicate:test"}]){
+  for(const blocked of [{zamjena:"2"},{zamjena:"nepoznato"},{brojPaketa:"0"},{otkupnina:"nepoznato"},{brojTelefona:"061"},{adresa:""},{appStatus:"duplicate:test"}]){
     await assert.rejects(createDispatch(preview([{...rows[0],...blocked}])[0],client,cycle));
   }
   assert.ok(preview([order(1)],{1:{unresolved:true}})[0].problems);
@@ -122,7 +132,17 @@ const mock=async(url,init)=>{
   assert.deepEqual([commits,reprints],[1,1]);
   // Exercise the same server action and successive confirmation tokens as the UI.
   hit=[];
-  const batch=Array.from({length:14},(_,i)=>order(101+i));
+  const batch=Array.from({length:18},(_,i)=>order(101+i));
+  const swaps=[batch[1],batch[9],batch[17]];
+  swaps.forEach((r,i)=>Object.assign(r,{zamjena:["1","1,00","1.00"][i],otkupnina:"0.00"}));
+  assert.equal(preview(batch).filter(r=>!r.problems).length,18);
+  const expectedSwaps=preview(swaps).map(r=>r.ref);
+  const {createCourierWorkbook}=require("../src/lib/courier-workbook.ts");
+  const xlsx=require("xlsx");
+  const workbook=xlsx.read(createCourierWorkbook(batch,preview(batch).map(r=>r.ref)),{type:"buffer"});
+  const cells=xlsx.utils.sheet_to_json(workbook.Sheets.Sheet1,{header:1}).slice(1);
+  assert.deepEqual(cells.filter(row=>row[9]===1).map(row=>row[10]),expectedSwaps);
+  assert.equal(cells.length,18);
   const totalSent=sends;
   const loadServer=Module._load;
   Module._load=function(request,...rest){
@@ -145,9 +165,10 @@ const mock=async(url,init)=>{
     token=result.next;
     assert.ok(sizes.length<=3);
   }
-  assert.deepEqual(sizes,[6,6,2]);
+  assert.deepEqual(sizes,[6,6,6]);
+  assert.deepEqual(exchangesSent,expectedSwaps);
   assert.equal((await submitOrders(initial)).error,"changed");
-  assert.equal(sends-totalSent,14);
+  assert.equal(sends-totalSent,18);
   assert.equal(commits,1);
   // Poll a private, empty inbox. A webhook can arrive between polls.
   const Database=require("better-sqlite3");
