@@ -48,19 +48,52 @@ async function queryOrders(query: string, variables: Record<string, string | str
 
 type Checks = Record<string, boolean | number | string>;
 
+// For shops without query-debug metadata, require positive AND negative
+// membership checks for the same bounded set. A discarded customer filter
+// would return the same orders for both sets and fails the comparison.
+async function confirmMembership(id: string, candidates: string[]) {
+  const confirmed = new Set<string>();
+  for (let i = 0; i < candidates.length; i += 20) {
+    const chunk = candidates.slice(i, i + 20);
+    const ids = "(" + chunk.map(value => "id:" + value).join(" OR ") + ")";
+    const proof = await queryOrders(`query AccountMembership($yes: String!, $no: String!, $control: String!) {
+      yes: orders(first: 21, query: $yes) { nodes { id cancelledAt } }
+      no: orders(first: 21, query: $no) { nodes { id } }
+      control: orders(first: 21, query: $control) { nodes { id } }
+    }`, { yes: ids + " AND customer_id:" + id, no: ids + " AND -customer_id:" + id,
+      control: ids + " AND -customer_id:1" });
+    if (proof.errors?.length || proof.extensions?.search?.some((s: {warnings?:unknown[]})=>s.warnings?.length)) {
+      throw new DeliveryCheckError("membership-query");
+    }
+    const {yes, no, control} = proof.data ?? {};
+    if (!Array.isArray(no?.nodes) || no.nodes.length || yes?.nodes?.length !== chunk.length ||
+        control?.nodes?.length !== chunk.length) throw new DeliveryCheckError("membership-mismatch");
+    for (const value of chunk) {
+      const gid = "gid://shopify/Order/" + value;
+      if (!yes.nodes.some((o:{id:string;cancelledAt:string|null})=>o.id === gid && o.cancelledAt === null) ||
+          !control.nodes.some((o:{id:string})=>o.id === gid)) throw new DeliveryCheckError("membership-owner");
+      confirmed.add(value);
+    }
+  }
+  return confirmed;
+}
+
 async function customerOrders(id: string, checks?: Checks) {
   const relation = await queryOrders(
     "query AccountOrderOwners($filter: String!) { orders(first: 100, query: $filter, sortKey: CREATED_AT, reverse: true) { nodes { id cancelledAt customer { id } } } }",
     {filter: "customer_id:" + id},
   );
-  if (!relation.errors?.length) {
+  const orders = relation.data?.orders?.nodes;
+  const hiddenOwners = Array.isArray(orders) && orders.length && orders.every(o => o?.customer === null);
+  if (!relation.errors?.length && !hiddenOwners) {
     if (checks) checks.verification = "order-owner";
     return verifiedOrderIds(id, relation);
   }
   // Some shops cannot select customer objects. In that case only accept a
   // separately confirmed exact customer_id filter, never partial results.
-  if (!relation.errors.every((error: {extensions?:{code?:string};path?:unknown[]}) =>
-    error.extensions?.code === "ACCESS_DENIED" || error.path?.includes("customer"))) {
+  if (relation.errors?.length && !relation.errors.every((error: {extensions?:{code?:string};path?:unknown[];message?:string}) =>
+    error.extensions?.code === "ACCESS_DENIED" || error.path?.includes("customer") ||
+    error.message?.includes("read_customers"))) {
     throw new DeliveryCheckError("orders-query");
   }
   if (checks) checks.verification = "confirmed-filter";
@@ -78,6 +111,13 @@ async function customerOrders(id: string, checks?: Checks) {
       checks.customerField = details?.parsed?.field === "customer_id";
       checks.warnings = !!details?.warnings?.length;
       checks.parser = Object.keys(details?.parsed ?? {}).filter(k=>/^[a-z_]{1,24}$/.test(k)).join(",");
+    }
+    const nodes = result.data?.orders?.nodes;
+    if (Array.isArray(nodes) && !result.extensions?.search?.length) {
+      const candidates = nodes.filter(o=>o.cancelledAt===null).map(o=>/^gid:\/\/shopify\/Order\/([1-9]\d*)$/.exec(o.id)?.[1]);
+      if (!candidates.every((value): value is string => !!value)) throw new DeliveryCheckError("membership-data");
+      if (checks) checks.verification = "order-membership";
+      return confirmMembership(id, candidates);
     }
     throw new DeliveryCheckError("filter");
   }
@@ -113,7 +153,7 @@ function readStatuses(owned: Set<string>, links = readLinks()) {
 // Shopify appends a slash at the proxy root. The /status suffix prevents
 // a Next.js trailing-slash redirect from forwarding signed parameters.
 export async function POST(request: NextRequest) {
-  if (new URL(request.url).search === "?verify") return adminComparison(request);
+  if (new URL(request.url).searchParams.get("verify") === "1") return adminComparison(request);
   const secret = process.env.GALAGO_DELIVERY_CLIENT_SECRET?.trim();
   const client = process.env.GALAGO_DELIVERY_CLIENT_ID?.trim();
   if (!secret || !client) return empty(503);
@@ -159,13 +199,13 @@ async function adminComparison(request: NextRequest) {
 // App proxies strip session cookies, so this check is available only on the admin host.
 export async function GET(request: NextRequest) {
   if (!verifySession(request.cookies.get(AUTH_COOKIE)?.value)) return empty(401);
-  if (new URL(request.url).search === "?verify") {
+  if (new URL(request.url).searchParams.get("verify") === "1") {
     const inputs = ["first","second","a","b"].map((key,i) =>
       '<label>' + ["ID kupca A","ID kupca B","ID narudžbe A","ID narudžbe B"][i] +
       '<input required inputmode="numeric" pattern="[0-9]{1,20}" type="text" style="-webkit-text-security:disc" autocomplete="off" name="'+key+'"></label>').join("");
     return new Response(`<!doctype html><html lang="bs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Galago | Provjera dostave</title><style>body{color-scheme:dark;background:#151515;color:white;font:16px system-ui;margin:36px auto;padding:0 20px;max-width:440px}h1{font-size:23px}input,button{display:block;box-sizing:border-box;border:1px solid #666;border-radius:6px;font:inherit;padding:12px;width:100%;margin:6px 0 18px}button{cursor:pointer;background:#bfe9ff;color:#111;font-weight:600}</style>
-      <h1>Provjera veze s narudžbama</h1><form method="post" action="?verify" autocomplete="off">${inputs}<button>Provjeri podudaranje</button></form></html>`, {
+      <h1>Provjera veze s narudžbama</h1><form method="post" action="?verify=1" autocomplete="off">${inputs}<button>Provjeri podudaranje</button></form></html>`, {
       headers:{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin",
         "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"},
     });
