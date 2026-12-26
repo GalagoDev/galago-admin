@@ -79,7 +79,8 @@ function readStatuses(owned: Set<string>, links = readLinks()) {
   }
 }
 
-// No body, customer-entered identifiers, or session cookies. Only the Shopify app proxy.
+// Shopify appends a slash at the proxy root. The /status suffix prevents
+// a Next.js trailing-slash redirect from forwarding signed parameters.
 export async function POST(request: Request) {
   const secret = process.env.GALAGO_DELIVERY_CLIENT_SECRET?.trim();
   const client = process.env.GALAGO_DELIVERY_CLIENT_ID?.trim();
