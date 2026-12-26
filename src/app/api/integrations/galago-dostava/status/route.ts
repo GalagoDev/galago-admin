@@ -59,7 +59,8 @@ async function customerOrders(id: string, checks?: Checks) {
   }
   // Some shops cannot select customer objects. In that case only accept a
   // separately confirmed exact customer_id filter, never partial results.
-  if (!relation.errors.every((error: {extensions?:{code?:string}}) => error.extensions?.code === "ACCESS_DENIED")) {
+  if (!relation.errors.every((error: {extensions?:{code?:string};path?:unknown[]}) =>
+    error.extensions?.code === "ACCESS_DENIED" || error.path?.includes("customer"))) {
     throw new DeliveryCheckError("orders-query");
   }
   if (checks) checks.verification = "confirmed-filter";
@@ -76,6 +77,7 @@ async function customerOrders(id: string, checks?: Checks) {
       checks.search = !!details;
       checks.customerField = details?.parsed?.field === "customer_id";
       checks.warnings = !!details?.warnings?.length;
+      checks.parser = Object.keys(details?.parsed ?? {}).filter(k=>/^[a-z_]{1,24}$/.test(k)).join(",");
     }
     throw new DeliveryCheckError("filter");
   }
@@ -110,7 +112,8 @@ function readStatuses(owned: Set<string>, links = readLinks()) {
 
 // Shopify appends a slash at the proxy root. The /status suffix prevents
 // a Next.js trailing-slash redirect from forwarding signed parameters.
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  if (new URL(request.url).search === "?verify") return adminComparison(request);
   const secret = process.env.GALAGO_DELIVERY_CLIENT_SECRET?.trim();
   const client = process.env.GALAGO_DELIVERY_CLIENT_ID?.trim();
   if (!secret || !client) return empty(503);
@@ -125,10 +128,48 @@ export async function POST(request: Request) {
   }
 }
 
-// Direct, session-protected operational check. No customer identifiers, caller
-// supplied lookups, or shipment details are returned. App proxies strip cookies.
+// Only a signed-in store operator can compare two known order/account pairs.
+// Input is never in the URL, kept on disk or echoed in the result.
+async function adminComparison(request: NextRequest) {
+  if (!verifySession(request.cookies.get(AUTH_COOKIE)?.value) ||
+      request.headers.get("origin") !== "https://magenta-tarsier-949777.hostingersite.com" ||
+      request.headers.get("content-type") !== "application/x-www-form-urlencoded" ||
+      Number(request.headers.get("content-length") ?? 0) > 256) return empty(401);
+  const fields = new URLSearchParams(await request.text());
+  const [first,second,a,b] = ["first","second","a","b"].map(k=>fields.get(k) || "");
+  if (![first,second,a,b].every(v=>/^[1-9]\d{0,19}$/.test(v)) || first===second || a===b) return empty(400);
+  const checks: Checks = {};
+  try {
+    const left = await customerOrders(first,checks);
+    const right = await customerOrders(second,checks);
+    checks.first = left.has(a);
+    checks.second = right.has(b);
+    checks.isolated = !left.has(b) && !right.has(a) && ![...left].some(order=>right.has(order));
+    checks.verifiedOwners = checks.first && checks.second && checks.isolated ? 2 : 0;
+    if (checks.verifiedOwners === 2) {
+      const links = readLinks();
+      checks.matched = readStatuses(new Set([a,b]),links).length;
+    }
+    return Response.json({checks},{headers});
+  } catch (error) {
+    return Response.json({checks,failed:error instanceof DeliveryCheckError ? error.message : "verification"},{status:503,headers});
+  }
+}
+
+// App proxies strip session cookies, so this check is available only on the admin host.
 export async function GET(request: NextRequest) {
   if (!verifySession(request.cookies.get(AUTH_COOKIE)?.value)) return empty(401);
+  if (new URL(request.url).search === "?verify") {
+    const inputs = ["first","second","a","b"].map((key,i) =>
+      '<label>' + ["ID kupca A","ID kupca B","ID narudžbe A","ID narudžbe B"][i] +
+      '<input required inputmode="numeric" pattern="[0-9]{1,20}" type="text" style="-webkit-text-security:disc" autocomplete="off" name="'+key+'"></label>').join("");
+    return new Response(`<!doctype html><html lang="bs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Galago | Provjera dostave</title><style>body{color-scheme:dark;background:#151515;color:white;font:16px system-ui;margin:36px auto;padding:0 20px;max-width:440px}h1{font-size:23px}input,button{display:block;box-sizing:border-box;border:1px solid #666;border-radius:6px;font:inherit;padding:12px;width:100%;margin:6px 0 18px}button{cursor:pointer;background:#bfe9ff;color:#111;font-weight:600}</style>
+      <h1>Provjera veze s narudžbama</h1><form method="post" action="?verify" autocomplete="off">${inputs}<button>Provjeri podudaranje</button></form></html>`, {
+      headers:{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin",
+        "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"},
+    });
+  }
   let step = "carrier";
   const checks: Checks = {};
   try {

@@ -48,9 +48,7 @@ export function ownedOrders(customer: string, response: OrderSearch) {
   const ids = response.data?.orders?.nodes;
   if (!/^[1-9]\d{0,19}$/.test(customer) || response.errors?.length || !Array.isArray(ids) ||
       search?.length !== 1 || filter?.query !== "customer_id:" + customer ||
-      filter.warnings?.length || parsed?.field !== "customer_id" || Object.keys(parsed).length !== 2 ||
-      !["match_all","match_phrase","match_exact","eq","match","term"].some(key =>
-        ["number","string"].includes(typeof parsed[key]) && String(parsed[key]) === customer)) {
+      filter.warnings?.length || parsed?.field !== "customer_id" || !matchesExact(parsed,customer)) {
     throw new Error("Missing verified Shopify customer filter");
   }
   const owned = new Set<string>();
@@ -59,6 +57,17 @@ export function ownedOrders(customer: string, response: OrderSearch) {
     if (id && node.cancelledAt === null) owned.add(id);
   }
   return owned;
+}
+
+function matchesExact(parsed: Record<string,unknown>, customer: string) {
+  const isId = (v: unknown) => (typeof v === "string" || Number.isSafeInteger(v)) && String(v) === customer;
+  if (Object.keys(parsed).length === 3) return isId(parsed.gte) && isId(parsed.lte);
+  if (Object.keys(parsed).length !== 2) return false;
+  const range = parsed.range;
+  if (range && typeof range === "object" && Object.keys(range).length === 2) {
+    return "gte" in range && "lte" in range && isId(range.gte) && isId(range.lte);
+  }
+  return ["match_all","match_phrase","match_exact","eq","match","term"].some(key => isId(parsed[key]));
 }
 
 export function shipmentStatuses(owned: Set<string>, scans: Scan[], links: ExportLink[],

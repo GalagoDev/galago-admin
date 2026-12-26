@@ -40,6 +40,9 @@ assert.deepEqual([...verifiedOrderIds("777",mixed)],[]);
 assert.throws(()=>verifiedOrderIds("555",{...mixed,errors:[{}]}));
 assert.throws(()=>ownedOrders("666", payload));
 assert.throws(()=>ownedOrders("555", {data:payload.data}));
+const withRange = (a,b) => ({...payload,extensions:{search:[{...search,parsed:{field:"customer_id",range:{gte:a,lte:b}}}]}});
+assert.deepEqual([...ownedOrders("555",withRange(555,555))],["77"]);
+assert.throws(()=>ownedOrders("555",withRange(555,556)));
 for (const extra of [{warnings:[{message:"test"}]}, {parsed:{field:"default",match_all:"555"}}, {parsed:{field:"customer_id",match_all:"666"}}]) {
   assert.throws(()=>ownedOrders("555", {...payload, extensions:{search:[{...search,...extra}]}}));
 }
