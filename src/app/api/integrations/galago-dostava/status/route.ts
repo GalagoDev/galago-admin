@@ -48,7 +48,7 @@ async function queryOrders(query: string, variables: Record<string, string | str
 
 type Checks = Record<string, boolean | number | string>;
 
-// For shops without query-debug metadata, require positive AND negative
+// Without a usable parse tree, require positive AND negative
 // membership checks for the same bounded set. A discarded customer filter
 // would return the same orders for both sets and fails the comparison.
 async function confirmMembership(id: string, candidates: string[]) {
@@ -62,12 +62,13 @@ async function confirmMembership(id: string, candidates: string[]) {
       control: orders(first: 21, query: $control) { nodes { id } }
     }`, { yes: ids + " AND customer_id:" + id, no: ids + " AND -customer_id:" + id,
       control: ids + " AND -customer_id:1" });
-    if (proof.errors?.length || proof.extensions?.search?.some((s: {warnings?:unknown[]})=>s.warnings?.length)) {
-      throw new DeliveryCheckError("membership-query");
-    }
+    if (proof.errors?.length) throw new DeliveryCheckError("membership-query");
+    if (proof.extensions?.search?.some((s: {warnings?:unknown[]})=>s.warnings?.length))
+      throw new DeliveryCheckError("membership-warning");
     const {yes, no, control} = proof.data ?? {};
-    if (!Array.isArray(no?.nodes) || no.nodes.length || yes?.nodes?.length !== chunk.length ||
-        control?.nodes?.length !== chunk.length) throw new DeliveryCheckError("membership-mismatch");
+    if (!Array.isArray(no?.nodes) || no.nodes.length) throw new DeliveryCheckError("membership-exclusion");
+    if (yes?.nodes?.length !== chunk.length) throw new DeliveryCheckError("membership-inclusion");
+    if (control?.nodes?.length !== chunk.length) throw new DeliveryCheckError("membership-control");
     for (const value of chunk) {
       const gid = "gid://shopify/Order/" + value;
       if (!yes.nodes.some((o:{id:string;cancelledAt:string|null})=>o.id === gid && o.cancelledAt === null) ||
@@ -113,7 +114,12 @@ async function customerOrders(id: string, checks?: Checks) {
       checks.parser = Object.keys(details?.parsed ?? {}).filter(k=>/^[a-z_]{1,24}$/.test(k)).join(",");
     }
     const nodes = result.data?.orders?.nodes;
-    if (Array.isArray(nodes) && !result.extensions?.search?.length) {
+    // Shopify may return a redacted search record with no parsed field.
+    // Never use that record as proof; reject warnings or contrary evidence.
+    const search = result.extensions?.search;
+    const invalid = search?.some((s: {warnings?:unknown[]; parsed?:{field?:string}}) =>
+      s.warnings?.length || (s.parsed?.field && s.parsed.field !== "customer_id"));
+    if (Array.isArray(nodes) && !invalid && !details?.parsed?.field) {
       const candidates = nodes.filter(o=>o.cancelledAt===null).map(o=>/^gid:\/\/shopify\/Order\/([1-9]\d*)$/.exec(o.id)?.[1]);
       if (!candidates.every((value): value is string => !!value)) throw new DeliveryCheckError("membership-data");
       if (checks) checks.verification = "order-membership";
