@@ -20,9 +20,24 @@ export function signedProxyId(query: URLSearchParams, secret: string, now = Date
 
 type OrderSearch = {
   errors?: unknown[];
-  data?: {orders?: {nodes: {id: string; cancelledAt: string | null}[]}};
+  data?: {orders?: {nodes: {id: string; cancelledAt: string | null; customer?: {id:string} | null}[]}};
   extensions?: {search?: {query: string; parsed?: Record<string,unknown>; warnings?: unknown[]}[]};
 };
+
+// Check each order's relationship, even if Shopify returns extra search results.
+export function verifiedOrderIds(customer: string, response: OrderSearch) {
+  const nodes = response.data?.orders?.nodes;
+  if (!/^[1-9]\d{0,19}$/.test(customer) || response.errors?.length || !Array.isArray(nodes)) {
+    throw new Error("Missing Shopify order owner");
+  }
+  const ids = new Set<string>();
+  for (const order of nodes) {
+    if (order?.customer?.id !== "gid://shopify/Customer/" + customer || order.cancelledAt !== null) continue;
+    const id = /^gid:\/\/shopify\/Order\/([1-9]\d*)$/.exec(order.id)?.[1];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
 
 // The Admin API can ignore an unsupported filter. Require confirmation it was parsed
 // as one exact customer filter, not a general text search, before using any results.
@@ -34,7 +49,8 @@ export function ownedOrders(customer: string, response: OrderSearch) {
   if (!/^[1-9]\d{0,19}$/.test(customer) || response.errors?.length || !Array.isArray(ids) ||
       search?.length !== 1 || filter?.query !== "customer_id:" + customer ||
       filter.warnings?.length || parsed?.field !== "customer_id" || Object.keys(parsed).length !== 2 ||
-      !["match_all","match_phrase","match_exact","eq"].some(key => String(parsed[key]) === customer)) {
+      !["match_all","match_phrase","match_exact","eq","match","term"].some(key =>
+        ["number","string"].includes(typeof parsed[key]) && String(parsed[key]) === customer)) {
     throw new Error("Missing verified Shopify customer filter");
   }
   const owned = new Set<string>();

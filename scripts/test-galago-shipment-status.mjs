@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { deliveryShop, ownedOrders, signedProxyId as proxyCustomer, shipmentStatuses } from "../src/lib/galago-shipment-status.ts";
+import { deliveryShop, ownedOrders, signedProxyId as proxyCustomer, shipmentStatuses, verifiedOrderIds } from "../src/lib/galago-shipment-status.ts";
 const secret = "TEST_ONLY";
 const stamp = Math.floor(Date.now()/1000);
 const proxy = (customer, time = stamp, shop = deliveryShop) => {
@@ -28,6 +28,16 @@ const payload = {data:{orders:{nodes:[
 ]}}, extensions:{search:[search]}};
 const owned = ownedOrders("555",payload);
 assert.deepEqual([...owned], ["77"]);
+const mixed = {data:{orders:{nodes:[
+  {id:"gid://shopify/Order/77",customer:{id:"gid://shopify/Customer/555"},cancelledAt:null},
+  {id:"gid://shopify/Order/78",customer:{id:"gid://shopify/Customer/555"},cancelledAt:"2026-10-01"},
+  {id:"gid://shopify/Order/79",customer:{id:"gid://shopify/Customer/666"},cancelledAt:null},
+  {id:"gid://shopify/Order/80",customer:null,cancelledAt:null},
+]}}};
+assert.deepEqual([...verifiedOrderIds("555",mixed)],["77"]);
+assert.deepEqual([...verifiedOrderIds("666",mixed)],["79"]);
+assert.deepEqual([...verifiedOrderIds("777",mixed)],[]);
+assert.throws(()=>verifiedOrderIds("555",{...mixed,errors:[{}]}));
 assert.throws(()=>ownedOrders("666", payload));
 assert.throws(()=>ownedOrders("555", {data:payload.data}));
 for (const extra of [{warnings:[{message:"test"}]}, {parsed:{field:"default",match_all:"555"}}, {parsed:{field:"customer_id",match_all:"666"}}]) {
