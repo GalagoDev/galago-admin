@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { deliveryShop, ownedOrders, proxyCustomer, shipmentStatuses } from "../src/lib/galago-shipment-status.ts";
+import { deliveryShop, ownedOrders, signedProxyId as proxyCustomer, shipmentStatuses } from "../src/lib/galago-shipment-status.ts";
 const secret = "TEST_ONLY";
 const stamp = Math.floor(Date.now()/1000);
 const proxy = (customer, time = stamp, shop = deliveryShop) => {
@@ -10,7 +10,9 @@ const proxy = (customer, time = stamp, shop = deliveryShop) => {
   return query;
 };
 assert.equal(proxyCustomer(proxy("555"), secret), "555");
+assert.equal(proxyCustomer(proxy(""),secret),"");
 for (const query of [proxy(""),proxy("ABC"),proxy("555",stamp-100),proxy("555",stamp,"another.myshopify.com")]) {
+  if (!query.get("logged_in_customer_id")) query.delete("logged_in_customer_id");
   assert.equal(proxyCustomer(query, secret), null);
 }
 const duplicate = proxy("555");

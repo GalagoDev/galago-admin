@@ -5,13 +5,13 @@ export const deliveryShop = "wktcnu-i5.myshopify.com";
 const fields = ["logged_in_customer_id", "path_prefix", "shop", "timestamp"];
 
 // This path has no caller-supplied parameters. Only accept Shopify's four signed fields.
-export function proxyCustomer(query: URLSearchParams, secret: string, now = Date.now()) {
+export function signedProxyId(query: URLSearchParams, secret: string, now = Date.now()) {
   if (!secret || query.size !== 5 || query.get("shop") !== deliveryShop ||
       query.get("path_prefix") !== "/apps/galago-dostava") return null;
   const id = query.get("logged_in_customer_id") ?? "";
   const stamp = query.get("timestamp") ?? "";
   const sig = query.get("signature") ?? "";
-  if (!/^[1-9][0-9]{0,19}$/.test(id) || !/^[0-9]{10}$/.test(stamp) ||
+  if (!query.has("logged_in_customer_id") || (id !== "" && !/^[1-9][0-9]{0,19}$/.test(id)) || !/^[0-9]{10}$/.test(stamp) ||
       Math.abs(now - Number(stamp) * 1000) > 90000 || !/^[a-f0-9]{64}$/.test(sig)) return null;
   const message = fields.map(field => field + "=" + query.get(field)).join("");
   const expected = createHmac("sha256", secret).update(message).digest();

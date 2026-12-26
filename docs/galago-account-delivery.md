@@ -11,8 +11,12 @@ The customer sees the normal Shopify order summary even when the carrier is unav
    GALAGO_DELIVERY_CLIENT_SECRET for this app. No shared Ananas credentials. Do not
    place secrets in Liquid, Git, screenshots, tickets or console output.
 3. Run node --experimental-strip-types scripts/test-galago-shipment-status.mjs.
-   Deploy the reviewed route. The route is POST only and must not be cached.
-   Unconfigured: 503. Invalid or signed-out request through proxy: 401.
+   Deploy the reviewed route. Customer requests use POST and must not be cached.
+   Unconfigured: 503. Invalid or signed-out request through proxy: 401. Only
+   a valid signed-out proxy request includes signedOut: true.
+   On the admin host, authenticated GET /api/integrations/galago-dostava
+   checks the filter, up to 100 recent exports and up to two distinct owners.
+   It returns counters only. Do not treat zero matches as live verification.
 4. With a signed-in shop test account confirm a recent uniquely matched Ref2 order.
    Check the exact customer_id search field reported by Shopify. If it cannot be
    verified, no statuses will be returned. Missing, repeated and conflicting

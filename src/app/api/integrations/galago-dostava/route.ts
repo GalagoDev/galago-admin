@@ -1,7 +1,9 @@
 import Database from "better-sqlite3";
 import { join } from "node:path";
+import type { NextRequest } from "next/server";
 import { resolveRuntimePath } from "@/lib/storage";
-import { deliveryShop, ownedOrders, proxyCustomer, shipmentStatuses } from "@/lib/galago-shipment-status";
+import { AUTH_COOKIE, verifySession } from "@/lib/session";
+import { deliveryShop, ownedOrders, signedProxyId, shipmentStatuses } from "@/lib/galago-shipment-status";
 import type { ExportLink, Scan } from "@/lib/delivery-events";
 
 export const runtime = "nodejs";
@@ -13,7 +15,10 @@ const headers = { "Cache-Control": "private, no-store, max-age=0", "X-Content-Ty
 const empty = (status: number) => Response.json({ shipments: [] }, { headers, status });
 let token: { value: string; until: number } | undefined;
 
-async function customerOrders(id: string, clientId: string, secret: string) {
+async function queryOrders(query: string, variables: Record<string, string | string[]>) {
+  const clientId = process.env.GALAGO_DELIVERY_CLIENT_ID?.trim();
+  const secret = process.env.GALAGO_DELIVERY_CLIENT_SECRET?.trim();
+  if (!clientId || !secret) throw new Error("Delivery app not configured");
   if (!token || token.until <= Date.now()) {
     const auth = await fetch(api + "/oauth/access_token", {
       method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
@@ -32,26 +37,33 @@ async function customerOrders(id: string, clientId: string, secret: string) {
     method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
     headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token.value,
       "Shopify-Search-Query-Debug": "1" },
-    body: JSON.stringify({
-      query: "query AccountOrders($filter: String!) { orders(first: 100, query: $filter, sortKey: CREATED_AT, reverse: true) { nodes { id cancelledAt } } }",
-      variables: { filter: "customer_id:" + id },
-    }),
+    body: JSON.stringify({query, variables}),
   });
   if (response.status === 401) token = undefined;
   if (!response.ok) throw new Error("Shopify order search failed");
-  return ownedOrders(id, await response.json());
+  return response.json();
 }
 
-function readStatuses(owned: Set<string>) {
-  const opts = { readonly: true, fileMustExist: true, timeout: 1500 };
+async function customerOrders(id: string) {
+  const result = await queryOrders(
+    "query AccountOrders($filter: String!) { orders(first: 100, query: $filter, sortKey: CREATED_AT, reverse: true) { nodes { id cancelledAt } } }",
+    {filter: "customer_id:" + id},
+  );
+  return ownedOrders(id, result);
+}
+
+const opts = { readonly: true, fileMustExist: true, timeout: 1500 };
+function readLinks() {
   const store = new Database(resolveRuntimePath(process.env.DATABASE_PATH ||
     join(process.env.STORAGE_DIR || "storage", "data", "store.db")), opts);
-  let links: ExportLink[];
   try {
-    links = store.prepare("SELECT ref, order_key, expected, shopify_id, ambiguous FROM delivery_exports WHERE shopify_id IS NOT NULL").all() as ExportLink[];
+    return store.prepare("SELECT ref, order_key, expected, shopify_id, ambiguous FROM delivery_exports WHERE shopify_id IS NOT NULL ORDER BY rowid DESC").all() as ExportLink[];
   } finally {
     store.close();
   }
+}
+
+function readStatuses(owned: Set<string>, links = readLinks()) {
   if (!links.some(link => link.shopify_id && owned.has(link.shopify_id))) return [];
   const inbox = new Database(resolveRuntimePath("storage/expressone-inbox-v1/inbox.sqlite"), opts);
   try {
@@ -72,12 +84,57 @@ export async function POST(request: Request) {
   const secret = process.env.GALAGO_DELIVERY_CLIENT_SECRET?.trim();
   const client = process.env.GALAGO_DELIVERY_CLIENT_ID?.trim();
   if (!secret || !client) return empty(503);
-  const customer = proxyCustomer(new URL(request.url).searchParams, secret);
+  const customer = signedProxyId(new URL(request.url).searchParams, secret);
+  if (customer === "") return Response.json({ shipments: [], signedOut: true }, { status: 401, headers });
   if (!customer) return empty(401);
   try {
-    const ids = await customerOrders(customer, client, secret);
+    const ids = await customerOrders(customer);
     return Response.json({ shipments: ids.size ? readStatuses(ids) : [] }, {headers});
   } catch {
     return empty(503);
+  }
+}
+
+// Direct, session-protected operational check. No customer identifiers, caller
+// supplied lookups, or shipment details are returned. App proxies strip cookies.
+export async function GET(request: NextRequest) {
+  if (!verifySession(request.cookies.get(AUTH_COOKIE)?.value)) return empty(401);
+  let step = "orders";
+  const checks: Record<string, boolean | number> = {};
+  try {
+    // This customer ID is a sentinel, not supplied by a visitor.
+    const probe = await customerOrders("1");
+    if (probe.size) throw new Error("Unexpected result");
+    checks.orderFilter = true;
+    step = "carrier";
+    const links = readLinks();
+    const recent = new Set(links.flatMap(link => link.shopify_id && !link.ambiguous ? [link.shopify_id] : []).slice(0, 100));
+    const matched = readStatuses(recent, links);
+    checks.recentExports = recent.size;
+    checks.matched = matched.length;
+    if (!matched.length) return Response.json({ checks }, {headers});
+
+    step = "ownership";
+    const sample = await queryOrders(
+      "query Sample($ids: [ID!]!) { nodes(ids: $ids) { ... on Order { id cancelledAt customer { id } } } }",
+      {ids: matched.slice(0, 6).map(s => "gid://shopify/Order/" + s.order)},
+    );
+    const customers = new Map<string,string>();
+    for (const order of sample.data?.nodes || []) {
+      const customer = /^gid:\/\/shopify\/Customer\/([1-9]\d*)$/.exec(order?.customer?.id)?.[1];
+      const id = /^gid:\/\/shopify\/Order\/([1-9]\d*)$/.exec(order?.id)?.[1];
+      if (customer && id && order.cancelledAt === null) customers.set(customer, id);
+    }
+    checks.verifiedOwners = 0;
+    for (const [customer,id] of [...customers].slice(0,2)) {
+      const orders = await customerOrders(customer);
+      if (!orders.has(id) || [...customers].some(([other,order]) => other !== customer && orders.has(order))) {
+        throw new Error("Order scope mismatch");
+      }
+      checks.verifiedOwners++;
+    }
+    return Response.json({ checks }, {headers});
+  } catch {
+    return Response.json({ checks, failed: step }, {status: 503, headers});
   }
 }
