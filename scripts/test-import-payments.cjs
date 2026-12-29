@@ -150,7 +150,26 @@ async function main() {
   const original=await download.GET(new Request("https://test.local"),{params:Promise.resolve({id:draft.fileId})});
   assert.equal(original.status,200); assert.equal(original.headers.get("cache-control"),"private, no-store");
   await assert.rejects(()=>uploadImportInvoice(containers[1].id,new File(["not a PDF"],"bad.pdf")),/ispravan PDF/);
-  const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks}=require("../src/lib/import-ledger.ts");
+  const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks,pendingImports}=require("../src/lib/import-ledger.ts");
+  const huida="Proforma Invoice P/I No.: IN-HL2611338 Partial payment-HUIDA IMPORT AND EXPORT CO. LIMITED";
+  const bolen="Order No: KJ20261125 Partial payment-Langfang Bolen Furniture Co.,Ltd.";
+  assert.equal(bankInvoiceNumber(huida),"IN-HL2611338");
+  assert.equal(bankInvoiceNumber(bolen),"KJ20261125");
+  assert.equal(parseImportInvoiceLines(["HUIDA IMPORT AND EXPORT CO. LIMITED","P/I NO: IN-HL2611338"]).supplier,"HUIDA");
+  assert.equal(parseImportInvoiceLines(["Langfang Bolen Furniture","Order No: KJ20261125"]).number,"KJ20261125");
+  const bankRows=parseImportBankLines(["Konto 53201300","Valuta 840 USD Broj izvoda: 1",
+    "15.12.2026 15.12.2026 "+bolen+" 111222333 3,000.00 0.00 5,500.00 0.00",
+    "Konto 53201200","Valuta 978 EUR Broj izvoda: 2",
+    "01.12.2026 01.12.2026 "+huida+" 111333222 4,000.00 0.00 7,800.00 0.00"]);
+  assert.deepEqual(bankRows.map(r=>r.supplier),["BOLEN","HUIDA"]);
+  const incoming={...lib.getImportsOverview(),invoices:[],payments:bankRows.map((r,i)=>payment("row"+i,{reference:r.description,supplier:r.supplier,
+    currency:r.currency,amountMinor:r.debitMinor,available:true,allocatedMinor:0,date:r.date}))};
+  incoming.payments.push({...incoming.payments[0],id:"part2",amountMinor:50000},{...incoming.payments[0],id:"fee",kind:"fee"},
+    {...incoming.payments[1],id:"reversed",ignored:true},{...incoming.payments[0],id:"booked",allocatedMinor:300000});
+  assert.deepEqual(pendingImports(incoming).map(g=>[g.reference,g.count,g.amount,g.currency]),[["KJ20261125",2,350000,"USD"],["IN-HL2611338",1,400000,"EUR"]]);
+  incoming.invoices.push({supplier:"BOLEN",number:"KJ20261125",currency:"USD"});
+  incoming.stockReferences.push({supplier:"HUIDA",invoice:"IN-HL2611338-01",date:"2026-12-20",confirmed:false});
+  assert.deepEqual(pendingImports(incoming).map(g=>[g.reference,g.stock.length]),[["IN-HL2611338",1]]);
   const splitTransfer="INVOICE NO:20261212 Partial payment of invoices-SHENGFENG E-TEN";
   assert.equal(bankInvoiceNumber(splitTransfer),"20261212");
   assert.deepEqual(automaticLinks({allocations:[],payments:[payment("multi",{reference:splitTransfer,available:true,supplier:"SHENGFENG"})],
@@ -210,7 +229,8 @@ async function main() {
   for (const bad of [{supplier:"SHENGFENG"},{currency:"EUR"},{invoice:"202602"},{invoice:"202602-GLG-01"}])
     assert.equal(apply({...receipt,...bad}),0);
   assert.equal(apply(receipt,{...receipt,id:"split"}),0,"ambiguous deliveries not closed");
-  assert.equal(apply(receipt),1);
+  assert.equal(lib.applyImportReceipts({companyId:"company-a",receipts:[receipt],stockReferences:incoming.stockReferences},"company-a"),1);
+  assert.deepEqual(lib.getImportsOverview().stockReferences,incoming.stockReferences);
   assert.equal(apply(receipt),0,"idempotent receipt sync");
   assert.equal(apply(),0);
   const closed=lib.getImportsOverview();

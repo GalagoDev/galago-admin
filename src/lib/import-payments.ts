@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { getImportPaymentsConfig } from "@/lib/import-payments-config";
 import type { ImportAllocation, ImportContainer, ImportInvoice, ImportInvoiceDraft, ImportPayment, ImportsOverview, SourcePayment } from "@/lib/import-payments-types";
-import { parseImportMoney } from "@/lib/import-payments-types";
+import { importSupplierIds, isImportSupplier, parseImportMoney } from "@/lib/import-payments-types";
 import { importBankParserVersion, type ImportBankRow } from "@/lib/import-bank-parser";
 import { automaticLinks, invoiceKey } from "@/lib/import-ledger";
 
@@ -17,7 +17,7 @@ export const sourceSnapshotSchema = z.object({
     id: z.string().min(1).max(64), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     partner: z.string().max(191), reference: z.string().max(1000),
     amountMinor: z.number().int().positive().max(1_000_000_000_000), currency: z.enum(["BAM", "EUR", "USD"]),
-    kind: z.enum(["payment", "fee"]), supplier: z.enum(["TADEX", "SHENGFENG"]).nullable(),
+    kind: z.enum(["payment", "fee"]), supplier: z.enum(importSupplierIds).nullable(),
     statement: z.string().max(100), account: z.string().max(191), fileId: z.string().max(64).nullable(),
     excluded: z.boolean().optional(), reversed: z.boolean().optional(), bamMinor: z.number().int().positive().optional(),
   })).max(20_000),
@@ -71,6 +71,10 @@ function db() {
         id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT
       );
       CREATE TABLE IF NOT EXISTS import_manual_payments (payment_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS import_source_info (
+        id INTEGER PRIMARY KEY CHECK(id=1), parser TEXT NOT NULL DEFAULT '', stock_refs TEXT NOT NULL DEFAULT '[]'
+      );
+      INSERT OR IGNORE INTO import_source_info(id) VALUES(1);
       CREATE TABLE IF NOT EXISTS import_container_receipts (
         container_id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE,
         purchase_id TEXT NOT NULL UNIQUE, number TEXT NOT NULL, delivery_date TEXT NOT NULL
@@ -99,9 +103,12 @@ function audit(action: string, detail: unknown) {
 
 const receiptSource = z.object({
   companyId: z.string().min(1).max(64),
+  stockReferences: z.array(z.object({
+    supplier: z.enum(importSupplierIds), invoice:z.string().trim().min(1).max(191), date:z.iso.date(), confirmed:z.boolean(),
+  })).max(20_000).optional(),
   receipts: z.array(z.object({
     id: z.string().min(1).max(191), number: z.string().trim().min(1).max(191), date: z.iso.date(),
-    supplier: z.enum(["TADEX", "SHENGFENG"]), invoice: z.string().trim().min(1).max(191),
+    supplier: z.enum(importSupplierIds), invoice: z.string().trim().min(1).max(191),
     currency: z.enum(["USD", "EUR", "BAM"]),
   })).max(20_000),
 });
@@ -113,6 +120,9 @@ export function applyImportReceipts(input: unknown, expectedCompanyId: string) {
     const data = getImportsOverview();
     if (source.companyId !== expectedCompanyId || (data.companyId && source.companyId !== data.companyId)) {
       throw new Error("Nalto firma ne odgovara konfiguraciji.");
+    }
+    if (source.stockReferences) {
+      database.prepare("UPDATE import_source_info SET stock_refs=? WHERE id=1").run(JSON.stringify(source.stockReferences));
     }
     const key = (supplier: string, currency: string, ref: string) =>
       JSON.stringify([supplier, currency, invoiceKey(ref)]);
@@ -171,6 +181,7 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
     }
     database.prepare(`UPDATE import_sync SET company_id=?,last_success_at=?,source_from=?,source_through=?,last_error=NULL,lease_until=0 WHERE id=1`)
       .run(snapshot.companyId, new Date().toISOString(), snapshot.sourceFrom, snapshot.sourceThrough);
+    database.prepare("UPDATE import_source_info SET parser=? WHERE id=1").run(importBankParserVersion);
     autoAllocate();
     audit("sync", { payments: snapshot.payments.length });
   }).immediate();
@@ -191,14 +202,15 @@ export function getImportsOverview(): ImportsOverview {
     const source = JSON.parse(row.data_json) as SourcePayment;
     const override = row.supplier_override;
     return { ...source, sourceSupplier: source.supplier,
-      supplier: override === "TADEX" || override === "SHENGFENG" ? override : source.supplier,
+      supplier: isImportSupplier(override) ? override : source.supplier,
       ignored: override === "OTHER" || !!source.reversed, available: Boolean(row.available), allocatedMinor: amounts.get(row.id) || 0 };
   }).filter(p => !p.excluded).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const state = database.prepare("SELECT * FROM import_sync WHERE id=1").get() as {
     company_id: string | null; last_success_at: string | null; source_from: string | null; source_through: string | null; last_error: string | null;
   };
   const invoices = (database.prepare("SELECT data_json FROM import_container_invoices").all() as Array<{ data_json: string }>).map(row => JSON.parse(row.data_json) as ImportInvoice);
-  return { containers, payments, allocations, invoices, lastSyncAt: state.last_success_at, sourceFrom: state.source_from,
+  const refs = database.prepare("SELECT stock_refs FROM import_source_info WHERE id=1").get() as {stock_refs:string};
+  return { containers, payments, allocations, invoices, stockReferences:JSON.parse(refs.stock_refs), lastSyncAt: state.last_success_at, sourceFrom: state.source_from,
     sourceThrough: state.source_through, error: state.last_error, companyId: state.company_id,
     configured: Boolean(getImportPaymentsConfig()) };
 }
@@ -220,7 +232,7 @@ export function saveImportBankDocument(id: string, hash: string, rows: ImportBan
 
 export function saveImportContainer(input: unknown) {
   const value = z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(80),
-    notes: z.string().trim().max(1000), supplier: z.enum(["TADEX","SHENGFENG"]).nullish(), status: z.enum(["planned", "production", "in_transit", "received"]) }).parse(input);
+    notes: z.string().trim().max(1000), supplier: z.enum(importSupplierIds).nullish(), status: z.enum(["planned", "production", "in_transit", "received"]) }).parse(input);
   const status = value.status === "production" ? "planned" : value.status;
   const id = value.id || randomUUID();
   const database = db();
@@ -263,7 +275,7 @@ export function getImportInvoiceFile(id: string): ImportInvoiceDraft | null {
 const cost = z.number().int().min(0).max(1_000_000_000);
 export const importInvoiceInput = z.object({
   containerId: z.union([z.string().uuid(),z.literal("new")]), name: z.string().trim().max(80).optional(), fileId: z.string().uuid(),
-  number: z.string().trim().max(100), amount: z.string().max(30), currency: z.enum(["USD", "EUR", "BAM"]), supplier: z.enum(["TADEX", "SHENGFENG"]),
+  number: z.string().trim().max(100), amount: z.string().max(30), currency: z.enum(["USD", "EUR", "BAM"]), supplier: z.enum(importSupplierIds),
   costs: z.object({freight:cost, customs:cost, forwarding:cost, other:cost, rate:z.number().min(0).max(100)}).optional(),
   items: z.array(z.object({name:z.string().trim().min(1).max(140),quantity:z.number().int().positive().max(1000000),
     unitMinor:cost.positive(),valueMinor:cost.positive()})).max(250).optional()
@@ -332,7 +344,7 @@ export function addMissingGoods(fileId: string, read: Pick<ImportInvoiceDraft,"i
 }
 
 export function classifyImportPayment(id: string, supplier: string) {
-  z.enum(["TADEX", "SHENGFENG", "OTHER", ""]).parse(supplier);
+  z.enum([...importSupplierIds, "OTHER", ""]).parse(supplier);
   db().transaction(() => {
     const row = db().prepare("SELECT data_json FROM import_payments WHERE id=? AND available=1").get(id) as { data_json: string } | undefined;
     if (!row) throw new Error("Uplata nije dostupna. Osvježite podatke.");
@@ -382,8 +394,9 @@ export function removeImportAllocation(id: string) {
 export function claimImportSync(manual = false) {
   const now = Date.now();
   return db().prepare(`UPDATE import_sync SET last_attempt_at=?,lease_until=? WHERE id=1 AND lease_until<=?
-    AND last_attempt_at <= ? - CASE WHEN ?=1 THEN 60000 WHEN last_error IS NOT NULL THEN 900000 ELSE 21600000 END`)
-    .run(now, now + 90_000, now, now, manual ? 1 : 0).changes > 0;
+    AND last_attempt_at <= ? - CASE WHEN ?=1 THEN 60000 WHEN last_error IS NOT NULL THEN 900000
+      WHEN (SELECT parser FROM import_source_info WHERE id=1)<>? THEN 60000 ELSE 21600000 END`)
+    .run(now, now + 90_000, now, now, manual ? 1 : 0, importBankParserVersion).changes > 0;
 }
 
 export function failImportSync(reason?: { phase: string; code: string; name: string }) {

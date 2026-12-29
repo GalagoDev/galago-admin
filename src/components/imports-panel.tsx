@@ -6,8 +6,8 @@ import { updateImportsAction, type ImportCommand } from "@/app/actions/imports";
 import { formatImportMoney, importSuppliers, type ImportContainer, type ImportCurrency, type ImportPayment, type ImportSupplier, type ImportsOverview } from "@/lib/import-payments-types";
 import { ImportInvoiceEditor, ImportInvoiceProgress } from "@/components/import-invoice-panel";
 
-import { Suppliers, Incoming, InvoiceLines, statuses } from "@/components/imports-overview";
-import { bankInvoiceNumber, invoiceKey, sameSupplier } from "@/lib/import-ledger";
+import { Suppliers, Incoming, InvoiceLines, Preparations, statuses } from "@/components/imports-overview";
+import { bankInvoiceNumber, invoiceKey, sameSupplier, pendingImports, type PendingImport } from "@/lib/import-ledger";
 import { importInvoiceProgress } from "@/lib/import-payments-types";
 
 const inputClass = "min-h-11 w-full min-w-0 rounded-md border border-white/15 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 focus:border-sky-300 focus:outline-none";
@@ -82,9 +82,9 @@ function PaymentRow({ payment, data, run, pending }: { payment: ImportPayment; d
     {suggestion && <button className={buttonClass+" mt-3 text-sky-200"} disabled={pending} onClick={()=>{requestId.current??=crypto.randomUUID();void run({action:"allocate",paymentId:payment.id,containerId:suggestion.containerId,amount:(remaining/100).toFixed(2),requestId:requestId.current})}}>
       <Check size={14}/>Poveži {formatImportMoney(remaining,payment.currency)} · {data.containers.find(c=>c.id===suggestion.containerId)?.name} ({ref?"ista referenca":"isti iznos"})
     </button>}
-    {!payment.reversed && !payment.sourceSupplier && payment.available && allocations.length === 0 && <form className="mt-3 flex max-w-md flex-wrap gap-2" onSubmit={async e => { e.preventDefault(); await run({ action: "classify", id: payment.id, supplier: supplier as "TADEX" | "SHENGFENG" | "OTHER" | "" }); }}>
+    {!payment.reversed && !payment.sourceSupplier && payment.available && allocations.length === 0 && <form className="mt-3 flex max-w-md flex-wrap gap-2" onSubmit={async e => { e.preventDefault(); await run({ action: "classify", id: payment.id, supplier: supplier as ImportSupplier | "OTHER" | "" }); }}>
       <select aria-label="Dobavljač uplate" className={`${inputClass} flex-1 basis-48`} value={supplier} onChange={e => setSupplier(e.target.value)}>
-        <option value="">Nepotvrđen dobavljač</option><option value="TADEX">Tadex</option><option value="SHENGFENG">SHENGFENG E-TEN</option><option value="OTHER">Drugi dobavljač / zanemari</option>
+        <option value="">Nepotvrđen dobavljač</option>{Object.entries(importSuppliers).map(([id,name])=><option key={id} value={id}>{name}</option>)}<option value="OTHER">Drugi dobavljač / zanemari</option>
       </select>
       <button disabled={pending} className={buttonClass} title="Potvrdi dobavljača" aria-label="Potvrdi dobavljača"><Check size={16} /></button>
     </form>}
@@ -120,11 +120,23 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
   const [editor, setEditor] = useState<ImportContainer | "new" | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [invoiceEditor, setInvoiceEditor] = useState<string | null>(null);
+  const [advance,setAdvance]=useState<PendingImport>();
   const [tab, setTab] = useState("payment");
   const [search, setSearch] = useState("");
   const [supplier, setSupplier] = useState("");
   const [assignment, setAssignment] = useState("");
   const [limit, setLimit] = useState(30);
+  const preparations=pendingImports(data);
+  const upload=(entry?:PendingImport)=>{
+    setAdvance(entry);
+    setInvoiceEditor("new");
+    setEditor(null);
+    window.scrollTo(0,0);
+  };
+  const payments=(key:ImportSupplier,ref?:string)=>{
+    setPage("payments");setTab("payment");setSupplier(key);setSearch(ref||"");setAssignment(ref!=null?"unassigned":"");setLimit(30);
+  };
+  const transactions=(entry:PendingImport)=>payments(entry.supplier,entry.reference);
   const run: Run = command => new Promise(resolve => {
     if (busy.current) { resolve(false); return; }
     busy.current = true;
@@ -160,7 +172,7 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
     if (assignment === "unassigned" && p.allocatedMinor >= p.amountMinor) return false;
     if (assignment === "assigned" && p.allocatedMinor === 0) return false;
     const assigned = data.allocations.filter(a => a.paymentId === p.id).map(a => data.containers.find(c => c.id === a.containerId)?.name || "");
-    const haystack = [p.partner, p.reference, p.date, p.statement, p.supplier ? importSuppliers[p.supplier] : "", ...assigned].join(" ").toLocaleLowerCase();
+    const haystack = [p.partner, p.reference, bankInvoiceNumber(p.reference), p.date, p.statement, p.supplier ? importSuppliers[p.supplier] : "", ...assigned].join(" ").toLocaleLowerCase();
     return !search || haystack.includes(search.toLocaleLowerCase());
   });
   const tabItems = [
@@ -175,19 +187,19 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-6">
         <div><p className="text-xs text-neutral-500">Galago Admin</p><h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold"><Container size={23} className="text-sky-300" />Uvozi</h1><p className="mt-2 text-xs text-neutral-400">{data.lastSyncAt ? `Nalto: ${new Intl.DateTimeFormat("hr-HR", { timeZone: "Europe/Sarajevo", dateStyle: "short", timeStyle: "short" }).format(new Date(data.lastSyncAt))}` : "Nalto: podaci još nisu preuzeti"}</p>{data.sourceFrom && data.sourceThrough && <p className="mt-1 text-xs text-neutral-500">Dostupni izvodi: {dateLabel(data.sourceFrom)} - {dateLabel(data.sourceThrough)}</p>}</div>
         <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={pending || !data.configured} onClick={() => void run({ action: "sync" })}>{pending ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}Osvježi uplate</button><button className={buttonClass} onClick={() => {setEditor("new");setPage("containers");setInvoiceEditor(null)}}><Plus size={16} />Novi kontejner</button>
-        <button className={primaryClass} onClick={()=>{setInvoiceEditor("new");setEditor(null)}}><Upload size={16}/>Dodaj fakturu</button></div>
+        <button className={primaryClass} onClick={()=>upload()}><Upload size={16}/>Dodaj fakturu</button></div>
       </header>
       {notice && <div role={notice.error ? "alert" : "status"} className={`mt-4 flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-sm ${notice.error ? "border-red-300/25 bg-red-300/5 text-red-200" : "border-emerald-300/25 bg-emerald-300/5 text-emerald-200"}`}>{notice.message}<button title="Zatvori obavijest" aria-label="Zatvori obavijest" onClick={() => setNotice(null)}><X size={18} /></button></div>}
       {(!data.configured || data.error) && <p role="alert" className="mt-4 text-sm text-amber-200">{data.error || "Nalto izvor uplata nije povezan."}</p>}
       {receiptUnavailable && <p role="alert" className="mt-4 text-sm text-amber-200">Nove ulazne kalkulacije iz Nalta nisu provjerene.</p>}
       {editor && <ContainerForm key={editor === "new" ? "new" : editor.id} initial={editor === "new" ? null : editor} pending={pending} run={run} close={() => setEditor(null)} />}
 
-      {invoiceEditor==="new" && <ImportInvoiceEditor key="new" containerId="new" choices={data.containers.filter(c=>!data.invoices.some(i=>i.containerId===c.id))} pending={pending} run={run} close={()=>setInvoiceEditor(null)}/>}
+      {invoiceEditor==="new" && <ImportInvoiceEditor key={advance?.key||"new"} advance={advance} containerId="new" choices={data.containers.filter(c=>!data.invoices.some(i=>i.containerId===c.id))} pending={pending} run={run} close={()=>setInvoiceEditor(null)}/>}
       <nav aria-label="Prikaz uvoza" className="mt-4 grid grid-cols-2 gap-x-1 border-b border-white/10 sm:flex sm:gap-x-5">
         {(Object.keys(pages) as Array<keyof typeof pages>).map(k=><button key={k} aria-pressed={page===k} onClick={()=>setPage(k)} className={`min-h-12 border-b-2 px-1 text-sm font-medium ${page===k?"border-sky-300 text-sky-200":"border-transparent text-neutral-400 hover:text-white"}`}>{pages[k]}</button>)}
       </nav>
-      {page==="suppliers" && <Suppliers data={data} open={open} payments={(key,ref)=>{setPage("payments");setTab("payment");setSupplier(key);setSearch(ref||"");setAssignment(ref!=null?"unassigned":"");setLimit(30)}}/>}
-      {page==="products" && <Incoming data={data} open={open}/>}
+      {page==="suppliers" && <Suppliers data={data} open={open} payments={payments}/>}
+      {page==="products" && <Incoming data={data} open={open} upload={upload} transactions={transactions}/>}
       {page==="containers" && <section className="py-6" aria-labelledby="container-heading">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 id="container-heading" className="sr-only">Kontejneri</h2>
@@ -200,7 +212,8 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
           </div>
           <span className="text-xs text-neutral-400">Neraspoređene uplate: {unassigned.filter(p => p.kind === "payment").length}</span>
         </div>
-        {!containers.length && <p className="py-5 text-sm text-neutral-500">{archive?"Nema zaprimljenih kontejnera.":"Nema aktivnih kontejnera."}</p>}
+        {!archive && <Preparations groups={preparations} upload={upload} transactions={transactions} history/>}
+        {!containers.length && <p className="py-5 text-sm text-neutral-500">{archive?"Nema zaprimljenih kontejnera.":"Nema aktivnih kontejnera s potvrđenom oznakom."}</p>}
         <div className="space-y-3">{containers.map(container => {
           const invoice = data.invoices.find(i => i.containerId === container.id);
           const allocations = data.allocations.filter(a => a.containerId === container.id);

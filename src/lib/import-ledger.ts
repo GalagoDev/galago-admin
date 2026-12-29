@@ -3,8 +3,9 @@ import { importInvoiceProgress, type ImportInvoice, type ImportPayment, type Imp
 export const invoiceKey = (s: string) => s.trim().toUpperCase().replace(/\s*([/-])\s*/g, "$1");
 
 export function bankInvoiceNumber(reference: string) {
-  const text = reference.toUpperCase().replace(/-(?:SHENGFENG?|HK TADEX|TADEX)\b.*$/, "");
-  const refs = [...text.matchAll(/\b(?:INVOICE|INV|P\/I|FAKTURA)\b\.?\s*(?:(?:NO\.?|NUMBER|BR\.?|#)\s*)?[:：]?\s*([A-Z0-9]+(?:[-/][A-Z0-9]+)*)/g)];
+  const text = reference.toUpperCase().replace(/-(?:SHENGFENG?|HK TADEX|TADEX|HUIDA IMPORT|LANGFANG BOLEN)\b.*$/, "")
+    .replace(/\bINVOICE\s+P\/I\b/g, "P/I");
+  const refs = [...text.matchAll(/\b(?:INVOICE|INV|P\/I|FAKTURA|ORDER)\b\.?\s*(?:(?:NO\.?|NUMBER|BR\.?|#)\s*)?[:：]?\s*([A-Z0-9]+(?:[-/][A-Z0-9]+)*)/g)];
   if (refs.length !== 1 || !/\d/.test(refs[0][1]) || refs[0][1].length < 4) return "";
   const trailing = text.slice((refs[0].index ?? 0) + refs[0][0].length);
   if (/^\s*(?:[-/,&+;]\s*|AND\s+|I\s+)?[A-Z]*\d|^\.\d/.test(trailing)) return "";
@@ -13,6 +14,36 @@ export function bankInvoiceNumber(reference: string) {
 
 export function sameSupplier(p: ImportPayment, i: ImportInvoice) {
   return p.available && !p.ignored && p.kind === "payment" && p.supplier === i.supplier && p.currency === i.currency;
+}
+
+export type PendingImport = {
+  key: string; supplier: ImportSupplier; currency: ImportCurrency; reference: string;
+  amount: number; count: number; date: string; stock: ImportsOverview["stockReferences"];
+};
+
+// A bank reference may cover several containers. Never create a shipment or allocate money from this list.
+export function pendingImports(data: ImportsOverview) {
+  const groups = new Map<string, PendingImport>();
+  for (const p of data.payments) {
+    if (!p.available || p.ignored || !p.supplier || p.kind !== "payment" || p.amountMinor <= p.allocatedMinor) continue;
+    const reference = bankInvoiceNumber(p.reference);
+    if (reference && data.invoices.some(i => sameSupplier(p, i) && invoiceKey(i.number) === reference)) continue;
+    const key = JSON.stringify([p.supplier, p.currency, reference || p.id]);
+    let group = groups.get(key);
+    if (!group) {
+      const stock = data.stockReferences.filter(r => {
+        if (r.supplier !== p.supplier || !reference) return false;
+        const ref = invoiceKey(r.invoice);
+        return ref === reference || (ref.startsWith(reference + "-") && /^\d{2}$/.test(ref.slice(reference.length+1)));
+      });
+      group = {key, supplier:p.supplier, currency:p.currency, reference, amount:0, count:0, date:p.date, stock};
+      groups.set(key, group);
+    }
+    group.count++;
+    group.amount += p.amountMinor - p.allocatedMinor;
+    if (p.date > group.date) group.date = p.date;
+  }
+  return [...groups.values()].sort((a,b) => b.date.localeCompare(a.date));
 }
 
 export function allocationConflicts(i: ImportInvoice, data: ImportsOverview) {

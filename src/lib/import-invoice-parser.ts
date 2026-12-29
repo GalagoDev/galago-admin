@@ -1,4 +1,4 @@
-import type { ImportCurrency, ImportInvoiceDraft, ImportItem } from "@/lib/import-payments-types";
+import { identifySupplier, type ImportCurrency, type ImportInvoiceDraft, type ImportItem } from "@/lib/import-payments-types";
 
 export type InvoiceExtraction = Pick<ImportInvoiceDraft, "totalMinor" | "currency" | "supplier" | "number" | "warning" | "items" | "goodsMinor" | "containerNumber">;
 
@@ -20,8 +20,8 @@ export function invoiceItems(lines: string[]) {
 
 export function parseImportInvoiceLines(lines: string[]): InvoiceExtraction {
   const text = lines.join("\n");
-  const supplier = /SHENGFENG[\s-]+E[\s-]*TEN/i.test(text) ? "SHENGFENG" : /\bTADEX\b/i.test(text) ? "TADEX" : null;
-  const number = text.match(/\b(?:INVOICE|P\/I)\s*(?:NO\.?|NUMBER|#)\s*[:：]?\s*([\w/-]+)/i)?.[1] || "";
+  const supplier = identifySupplier(text);
+  const number = text.match(/\b(?:INVOICE|P\/I|ORDER)\s*(?:NO\.?|NUMBER|#)\s*[:：]?\s*([\w/-]+)/i)?.[1] || "";
   const candidates: Array<{ amount: number; currency: ImportCurrency | null }> = [];
   for (const line of lines) {
     // Only explicit final-total rows, never goods totals, balances, deposits or subtotals.

@@ -4,13 +4,14 @@ import { revalidatePath } from "next/cache";
 import { isAuthenticated } from "@/lib/auth";
 import { allocateImportPayment, classifyImportPayment, getImportsOverview, removeImportAllocation, removeImportContainer, saveImportContainer, saveImportInvoice, removeImportInvoice, importInvoiceInput } from "@/lib/import-payments";
 import { syncImportPayments, syncImportReceipts } from "@/lib/import-payments-sync";
+import { importSupplierIds } from "@/lib/import-payments-types";
 import { z } from "zod";
 
 const commandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync") }),
-  z.object({ action: z.literal("saveContainer"), id: z.string().uuid().optional(), name: z.string().max(80), notes: z.string().max(1000), supplier:z.enum(["TADEX","SHENGFENG"]).nullish(), status: z.enum(["planned","production", "in_transit", "received"]) }),
+  z.object({ action: z.literal("saveContainer"), id: z.string().uuid().optional(), name: z.string().max(80), notes: z.string().max(1000), supplier:z.enum(importSupplierIds).nullish(), status: z.enum(["planned","production", "in_transit", "received"]) }),
   z.object({ action: z.literal("removeContainer"), id: z.string().uuid() }),
-  z.object({ action: z.literal("classify"), id: z.string().min(1).max(64), supplier: z.enum(["TADEX", "SHENGFENG", "OTHER", ""]) }),
+  z.object({ action: z.literal("classify"), id: z.string().min(1).max(64), supplier: z.enum([...importSupplierIds, "OTHER", ""] as const) }),
   z.object({ action: z.literal("allocate"), paymentId: z.string().min(1).max(64), containerId: z.string().uuid(), amount: z.string().max(30), requestId: z.string().uuid() }),
   z.object({ action: z.literal("removeAllocation"), id: z.string().uuid() }),
   importInvoiceInput.extend({ action: z.literal("saveInvoice") }),

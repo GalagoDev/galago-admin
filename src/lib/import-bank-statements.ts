@@ -6,6 +6,7 @@ import { ensureStorage } from "@/lib/storage";
 import { sourceSnapshotSchema, getImportBankDocument, saveImportBankDocument } from "@/lib/import-payments";
 import { parseImportBankLines, type ImportBankRow } from "@/lib/import-bank-parser";
 import { pdfProcessEnv, runImportProcess } from "@/lib/import-process";
+import { isImportSupplier } from "@/lib/import-payments-types";
 
 const documentsSchema = z.object({ documents: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/),
   sha256: z.string().regex(/^[a-f0-9]{64}$/i), content: z.string().max(14 * 1024 * 1024).nullable() })).default([]) });
@@ -52,7 +53,7 @@ export async function enrichImportBankPayments(input: unknown) {
       && row.currency === payment.currency && row.debitMinor === payment.amountMinor && row.date === payment.date && payment.account.includes(row.account) && row.account.length === 8);
     if (matches.length !== 1) return payment;
     const row = matches[0];
-    const supplier = row.supplier === "TADEX" || row.supplier === "SHENGFENG" ? row.supplier : null;
+    const supplier = isImportSupplier(row.supplier) ? row.supplier : null;
     // Intesa shows STORNO as a negative debit with the original bank order ID.
     const reversed = parsed.get(payment.fileId)?.some(r => r.account === row.account && r.currency === row.currency &&
       r.reference === row.reference && r.debitMinor === -row.debitMinor && /\bSTORNO\b/i.test(r.description));

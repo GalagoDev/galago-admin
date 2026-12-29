@@ -14,6 +14,8 @@ lib.applyImportSnapshot({ companyId: "synthetic", companyName: "Test", sourceFro
   { id: "unknown", date: "2026-11-03", partner: "", reference: "TEST-UNKNOWN-001", amountMinor: 600000, currency: "USD", kind: "payment", supplier: null, statement: "2026/19", account: "Test USD account", fileId: null },
   { id: "known", date: "2026-11-04", partner: "HK TADEX TRADE CO., LIMITED", reference: "TEST-KNOWN-002", amountMinor: 5000000, currency: "USD", kind: "payment", supplier: "TADEX", statement: "2026/20", account: "Test USD account", fileId: null },
   { id: "fee", date: "2026-11-02", partner: "", reference: "PROVIZIJA ZA INO DOZNAKU, SHENGFENG E-TEN INTERNATIONAL", amountMinor: 2626, currency: "BAM", kind: "fee", supplier: "SHENGFENG", statement: "2026/75", account: "Test BAM account", fileId: null },
+  { id:"first",date:"2026-12-01",partner:"",reference:"Proforma Invoice P/I No.: IN-HL2611338 Partial payment-HUIDA IMPORT AND EXPORT",amountMinor:400000,currency:"EUR",kind:"payment",supplier:"HUIDA",statement:"2026/76",account:"Test EUR account",fileId:null },
+  { id:"second",date:"2026-12-15",partner:"",reference:"Order No: KJ20261125 Partial payment-Langfang Bolen Furniture",amountMinor:300000,currency:"USD",kind:"payment",supplier:"BOLEN",statement:"2026/77",account:"Test USD account",fileId:null },
 ] }, "synthetic");
 const {randomUUID}=require("node:crypto");
 for (const scenario of [
@@ -150,6 +152,17 @@ async function main() {
   await page.getByRole("cell",{name:"25,00 KM",exact:true}).waitFor();
   await view("Roba u dolasku");
   assert.equal(await page.getByText("Test Cabinet").count(),0,"received container excluded");
+  const preparing=page.getByRole("region",{name:"U pripremi"});
+  await preparing.getByText("IN-HL2611338",{exact:true}).waitFor();
+  await view("Kontejneri");
+  await page.getByRole("button",{name:/Aktivni/}).click();
+  await preparing.getByText("KJ20261125",{exact:true}).locator("../..").getByRole("button",{name:"Dodaj fakturu"}).click();
+  const incoming=await PDFDocument.create(),pi=incoming.addPage();
+  ["Langfang Bolen Furniture","Order No: KJ20261125","TOTAL USD 5,000.00"].forEach((s,i)=>pi.drawText(s,{x:20,y:700-i*36,size:14}));
+  await page.getByLabel("PDF faktura",{exact:true}).setInputFiles({name:"Bolen.pdf",mimeType:"application/pdf",buffer:Buffer.from(await incoming.save())});
+  await page.getByRole("button",{name:"Potvrdi fakturu"}).click();
+  await page.locator("summary").filter({hasText:"KJ20261125"}).getByText("3.000,00 USD",{exact:true}).waitFor();
+  assert.equal(await preparing.getByText("KJ20261125").count(),0);
   for(const route of ["/","/stats","/stats/today","/inventory","/receipts","/reklame"]){const response=await context.request.get(base+route,{maxRedirects:0});assert.equal(response.status(),307,`${route} redirects`);assert.equal(response.headers().location,"/orders");}
   assert.deepEqual(errors,[]);
   console.log("Browser passed: navigation, supplier confirmation, container creation, allocation, persistence, over-allocation error, undo, fees, redirects and 1440/1024/768/390/320 layouts.");

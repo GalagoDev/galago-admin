@@ -1,5 +1,20 @@
-export const importSuppliers = { TADEX: "Tadex", SHENGFENG: "SHENGFENG E-TEN" } as const;
+export const importSuppliers = {
+  TADEX: "Tadex", SHENGFENG: "SHENGFENG E-TEN", HUIDA: "HUIDA", BOLEN: "Langfang Bolen Furniture",
+} as const;
 export type ImportSupplier = keyof typeof importSuppliers;
+export const importSupplierIds = Object.keys(importSuppliers) as ImportSupplier[];
+export function isImportSupplier(value: string | null): value is ImportSupplier {
+  return value !== null && Object.hasOwn(importSuppliers, value);
+}
+export function identifySupplier(text: string): ImportSupplier | null {
+  const matches = [
+    /\bTADEX\b/i.test(text) && "TADEX",
+    /\bSHENGFENG?\b/i.test(text) && "SHENGFENG",
+    /\bHUIDA\s+IMPORT\b/i.test(text) && "HUIDA",
+    /\bLANGFANG\s+BOLEN\b/i.test(text) && "BOLEN",
+  ].filter(Boolean);
+  return matches.length === 1 ? matches[0] as ImportSupplier : null;
+}
 export type ImportCurrency = "BAM" | "EUR" | "USD";
 export type ImportPaymentKind = "payment" | "fee";
 
@@ -65,6 +80,7 @@ export type ImportPayment = SourcePayment & {
   allocatedMinor: number;
 };
 export type ImportsOverview = {
+  stockReferences: {supplier:ImportSupplier; invoice:string; date:string; confirmed:boolean}[];
   containers: ImportContainer[];
   payments: ImportPayment[];
   allocations: ImportAllocation[];

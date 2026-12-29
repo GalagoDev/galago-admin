@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, Clock3, FileText, LoaderCircle, Save, Upload, X, Plus, Trash2 } from "lucide-react";
 import { parseImportMoney, type ImportItem } from "@/lib/import-payments-types";
 import type { ImportCommand } from "@/app/actions/imports";
+import { invoiceKey, type PendingImport } from "@/lib/import-ledger";
 import { formatImportMoney, importInvoiceProgress, importSuppliers, type ImportCurrency, type ImportInvoice, type ImportInvoiceDraft, type ImportsOverview, type ImportSupplier } from "@/lib/import-payments-types";
 
 const inputClass = "min-h-11 w-full min-w-0 rounded-md border border-white/15 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 focus:border-sky-300 focus:outline-none";
@@ -67,7 +68,8 @@ function invoiceDetails(form:FormData){
   return {items,costs:{rate:Number(rateText),freight:cost("freight"),customs:cost("customs"),forwarding:cost("forwarding"),other:cost("other")}};
 }
 
-export function ImportInvoiceEditor({ containerId, invoice, run, pending, close, choices=[] }: {
+export function ImportInvoiceEditor({ containerId, invoice, run, pending, close, choices=[], advance }: {
+  advance?: PendingImport;
   choices?: ImportsOverview["containers"];
   containerId: string; invoice?: ImportInvoice; run: (command: ImportCommand) => Promise<boolean>; pending: boolean; close: () => void;
 }) {
@@ -86,13 +88,20 @@ export function ImportInvoiceEditor({ containerId, invoice, run, pending, close,
       const response = await fetch("/api/imports/invoice", { method: "POST", body: form });
       const result = await response.json();
       if (!response.ok || !result.draft) throw new Error(result.error || "Faktura nije učitana.");
+      if (advance && ((result.draft.supplier && result.draft.supplier!==advance.supplier) ||
+        (result.draft.currency && result.draft.currency!==advance.currency))) {
+        throw new Error("Dobavljač ili valuta fakture ne odgovara uplati.");
+      }
       setTarget(containerId);
-      setDraft(result.draft);
+      setDraft({...result.draft, supplier:result.draft.supplier || advance?.supplier || null,
+        currency:result.draft.currency || advance?.currency || null, number:result.draft.number || advance?.reference || ""});
     } catch (e) { setError(e instanceof Error ? e.message : "Veza je prekinuta."); }
     finally { setUploading(false); busy.current = false; }
   }
   return <div className="border-y border-white/10 py-4">
     <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-medium">Faktura dobavljača</h3><button type="button" aria-label="Zatvori fakturu" title="Zatvori fakturu" className={buttonClass} disabled={uploading || pending} onClick={close}><X size={16} /></button></div>
+    {advance && <p className="mb-3 break-words text-sm text-sky-200">{importSuppliers[advance.supplier]} · {advance.reference || "Bez reference"} · {formatImportMoney(advance.amount,advance.currency)}</p>}
+    {advance?.reference && draft && invoiceKey(draft.number)!==advance.reference && <p className="mb-3 text-xs text-amber-200">Broj fakture se razlikuje od reference. Ova uplata neće se automatski povezati.</p>}
     <label className="block text-xs text-neutral-400"><span className="mb-2 flex items-center gap-2">{uploading ? <LoaderCircle size={16} className="animate-spin" /> : <Upload size={16} />}{uploading ? "Čitam fakturu..." : invoice ? "Zamijeni PDF fakturu" : "PDF faktura"}</span><input aria-label="PDF faktura" type="file" accept=".pdf,application/pdf" className={`${inputClass} file:mr-3 file:border-0 file:bg-transparent file:text-neutral-200`} disabled={pending || uploading} onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} /></label>
     {error && <p role="alert" className="mt-3 text-sm text-red-200">{error}</p>}
     {draft && <form key={draft.fileId} className="mt-4 grid min-w-0 gap-4 sm:grid-cols-2" onSubmit={async event => {

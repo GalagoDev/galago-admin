@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ArrowUpRight, Banknote, Package, Search } from "lucide-react";
+import { ArrowUpRight, Banknote, Package, Search, Upload } from "lucide-react";
 import { formatImportMoney as money, importSuppliers, type ImportCurrency, type ImportInvoice, type ImportSupplier, type ImportsOverview } from "@/lib/import-payments-types";
-import { allocationConflicts, bankInvoiceNumber, landedCosts, supplierLedger } from "@/lib/import-ledger";
+import { allocationConflicts, bankInvoiceNumber, landedCosts, pendingImports, supplierLedger, type PendingImport } from "@/lib/import-ledger";
 
 export const statuses = { planned: "Naručeno", production: "U proizvodnji", in_transit: "Na putu", received: "Zaprimljen" };
 const suppliers = Object.keys(importSuppliers) as ImportSupplier[];
@@ -88,7 +88,36 @@ export function InvoiceLines({invoice,data}:{invoice:ImportInvoice;data:ImportsO
   </div>
 }
 
-export function Incoming({data,open}:Props){
+type PreparationActions = { upload: (entry:PendingImport)=>void; transactions:(entry:PendingImport)=>void };
+export function Preparations({groups, upload, transactions, history=false}:PreparationActions & {groups:PendingImport[];history?:boolean}) {
+  const active=groups.filter(g=>!g.stock.length);
+  const prior=groups.filter(g=>g.stock.length);
+  const row=(g:PendingImport)=><div key={g.key} className="grid items-center gap-x-4 gap-y-2 border-t border-white/10 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+    <div className="min-w-0 break-words">
+      <strong className="font-medium">{importSuppliers[g.supplier]}</strong>
+      <span className="ml-2 text-sky-200">{g.reference || "Bez reference"}</span>
+      <div className="mt-1 text-xs text-neutral-400">Zadnja uplata: {g.date.split("-").reverse().join(".")} · Uplata: {g.count}</div>
+      {!!g.stock.length && <div className="mt-1 text-xs text-amber-200">Nalto: {g.stock.map(r=>r.invoice).join(", ")} · {g.stock.some(r=>!r.confirmed)?"Nepotvrđen ulaz":"Evidentiran ulaz"}</div>}
+    </div>
+    <strong className="text-emerald-200 tabular-nums">{money(g.amount,g.currency)}</strong>
+    <div className="flex flex-wrap items-center gap-4">
+      <button onClick={()=>transactions(g)} className="inline-flex min-h-10 items-center gap-1 text-xs text-neutral-300 hover:text-white">Uplate <ArrowUpRight size={14}/></button>
+      <button onClick={()=>upload(g)} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-white/15 px-3 text-xs text-sky-200 hover:bg-white/5"><Upload size={14}/>Dodaj fakturu</button>
+    </div>
+  </div>;
+  return <>
+    {!!active.length && <section className="mb-5 mt-3" aria-label="U pripremi">
+      <h3 className="mb-3 text-sm font-semibold">U pripremi <span className="ml-2 text-xs font-normal text-neutral-400">Bez fakture: {active.length}</span></h3>
+      {active.map(row)}
+    </section>}
+    {history && !!prior.length && <details className="mb-5 border-y border-white/10 text-sm">
+      <summary className="cursor-pointer py-3 text-neutral-300">Mogući raniji ulazi u Naltu ({prior.length})</summary>
+      {prior.map(row)}
+    </details>}
+  </>;
+}
+
+export function Incoming({data,open,upload,transactions}:Props & PreparationActions){
   const [filter,setFilter]=useState(""),[supplier,setSupplier]=useState(""),[status,setStatus]=useState("");
   const groups=new Map<string,{name:string;qty:number;containers:Map<string,number>}>();
   const missing=[];
@@ -106,12 +135,15 @@ export function Incoming({data,open}:Props){
     }
   }
   const rows=[...groups.values()].sort((a,b)=>b.qty-a.qty);
+  const preparing=pendingImports(data).filter(g=>(!supplier||g.supplier===supplier) &&
+    (g.reference+" "+importSuppliers[g.supplier]).toLowerCase().includes(filter.toLowerCase()));
   return <section className="py-5">
     <div className="grid gap-2 sm:grid-cols-3">
       <label className="relative"><Search size={16} className="absolute left-3 top-3.5 text-neutral-500"/><input value={filter} onChange={e=>setFilter(e.target.value)} className={field+" w-full pl-10"} placeholder="Traži artikal..." aria-label="Traži artikal"/></label>
       <select className={field} value={supplier} aria-label="Dobavljač robe" onChange={e=>setSupplier(e.target.value)}><option value="">Svi dobavljači</option>{suppliers.map(s=><option key={s} value={s}>{importSuppliers[s]}</option>)}</select>
       <select className={field} value={status} aria-label="Status robe" onChange={e=>setStatus(e.target.value)}><option value="">Sva roba u dolasku</option>{Object.entries(statuses).filter(([s])=>s!=="received").map(([s,n])=><option key={s} value={s}>{n}</option>)}</select>
     </div>
+    {(!status || status==="planned") && <Preparations groups={preparing} upload={upload} transactions={transactions}/>}
     <h2 className="mt-6 text-sm font-semibold">Artikli: {rows.length} · Komada: {rows.reduce((s,r)=>s+r.qty,0)}</h2>
     {missing.map(c=><button className="mr-3 mt-2 text-xs text-amber-200 underline" onClick={()=>open(c.id)} key={c.id}>Bez stavki: {c.name}</button>)}
     <div className="mt-4 divide-y divide-white/10">{rows.map((r,k)=><div key={k} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 py-3 text-sm sm:grid-cols-[2fr_1fr_2fr]">

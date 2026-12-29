@@ -1,8 +1,9 @@
-export const importBankParserVersion = "intesa-v2";
+import { identifySupplier, type ImportSupplier } from "./import-payments-types";
+export const importBankParserVersion = "intesa-v3";
 
 export type ImportBankRow = {
   account: string; currency: string; reference: string; date: string;
-  debitMinor: number; bamMinor: number; description: string; supplier: "TADEX" | "SHENGFENG" | "GARMA" | "OTHER" | null;
+  debitMinor: number; bamMinor: number; description: string; supplier: ImportSupplier | "GARMA" | "OTHER" | null;
 };
 
 export function parseImportBankLines(lines: string[]): ImportBankRow[] {
@@ -11,8 +12,7 @@ export function parseImportBankLines(lines: string[]): ImportBankRow[] {
   const flush = () => {
     if (!current) return;
     const text = current.description.toUpperCase();
-    const matches = [ /\bTADEX\b/.test(text) ? "TADEX" : null, /\bSHENGFENG?\b/.test(text) ? "SHENGFENG" : null, /\bGARMA\b/.test(text) ? "GARMA" : null, /\b(?:PETRA\s+DIZAJN|HUIDA IMPORT|LANGFANG BOLEN)\b/.test(text) ? "OTHER" : null ].filter(Boolean);
-    current.supplier = matches.length === 1 ? matches[0] as ImportBankRow["supplier"] : null;
+    current.supplier = /\bGARMA\b/.test(text) ? "GARMA" : /\bPETRA\s+DIZAJN\b/.test(text) ? "OTHER" : identifySupplier(text);
     rows.push(current); current = null;
   };
   for (const raw of lines) {

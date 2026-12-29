@@ -24,35 +24,47 @@ try {
     };
     $company = $query('SELECT id,name FROM companies WHERE id=?', [$companyId])->fetch();
     if (!$company) throw new RuntimeException('Company');
+    $supplierFor = static function (string $text): ?string {
+        $matches = [];
+        foreach (['TADEX'=>'TADEX', 'SHENGFENG'=>'SHENGFENG?', 'HUIDA'=>'HUIDA\s+IMPORT', 'BOLEN'=>'LANGFANG\s+BOLEN'] as $id=>$pattern) {
+            if (preg_match('/\b'.$pattern.'\b/i', $text)) $matches[] = $id;
+        }
+        return count($matches) === 1 && !preg_match('/\bGARMA\b/i', $text) ? $matches[0] : null;
+    };
     if (($argv[1] ?? '') === '--receipts') {
         // Only posted stock movements count. PURCHASE_COST, draft invoices and transfers do not.
         $rows = $query("SELECT d.id,d.number,d.partner,d.doc_date,d.payload
             FROM documents d WHERE d.company_id=? AND d.kind='PURCHASE' AND d.total>0
-              AND (UPPER(d.partner) LIKE '%TADEX%' OR UPPER(d.partner) LIKE '%SHENGFENG%')
+              AND (UPPER(d.partner) LIKE '%TADEX%' OR UPPER(d.partner) LIKE '%SHENGFEN%'
+                   OR UPPER(d.partner) LIKE '%HUIDA%' OR UPPER(d.partner) LIKE '%LANGFANG%')
               AND EXISTS (SELECT 1 FROM inventory i WHERE i.company_id=d.company_id
                           AND i.document_id=d.id AND i.quantity>0)", [$companyId]);
         $receipts = [];
+        $stockReferences = [];
         $today = (new DateTimeImmutable('now', new DateTimeZone('Europe/Sarajevo')))->format('Y-m-d');
         while ($row = $rows->fetch()) {
             $p = json_decode($row['payload'], true, 512, JSON_THROW_ON_ERROR);
             $details = $p['details'] ?? [];
-            // Nalto can keep mode TEST on operationally confirmed purchases.
-            if (preg_match('/^(TEST|DRAFT|STORNO)\b/i', trim($row['number'])) ||
-                (strtoupper($p['mode'] ?? '') === 'TEST' && empty($details['operational_confirmation']['created'])) ||
+            if (preg_match('/^(DRAFT|STORNO)\b/i', trim($row['number'])) ||
                 !empty($p['cancelled']) || !empty($p['reversed']) ||
-                preg_match('/REVIEW|CANCEL|STORNO|VOID|DRAFT/i', $details['accounting_status'] ?? '')) continue;
-            $tadex = (bool)preg_match('/\bTADEX\b/i', $row['partner']);
-            $shengfeng = (bool)preg_match('/\bSHENGFENG\b/i', $row['partner']);
+                preg_match('/CANCEL|STORNO|VOID|DRAFT/i', $details['accounting_status'] ?? '')) continue;
+            $supplier = $supplierFor($row['partner']);
             $reference = trim((string)($p['reference'] ?? ''));
             $date = ($details['purchase_header']['delivery_date'] ?? '') ?: $row['doc_date'];
             $currency = strtoupper(trim($details['currency'] ?? ''));
-            if ($tadex === $shengfeng || $reference === '' || $date > $today || $row['doc_date'] > $today ||
+            if (!$supplier || $reference === '' || $date > $today || $row['doc_date'] > $today ||
                 !in_array($currency, ['USD','EUR','BAM'], true)) continue;
+            // Historical stock imports are hints, not confirmed deliveries or financial allocations.
+            $confirmed = !preg_match('/^TEST\b/i', trim($row['number'])) &&
+                (strtoupper($p['mode'] ?? '') !== 'TEST' || !empty($details['operational_confirmation']['created'])) &&
+                !preg_match('/REVIEW/i', $details['accounting_status'] ?? '');
+            $stockReferences[] = ['supplier'=>$supplier, 'invoice'=>$reference, 'date'=>$date, 'confirmed'=>$confirmed];
+            if (!$confirmed) continue;
             $receipts[] = ['id'=>(string)$row['id'], 'number'=>$row['number'], 'date'=>$date,
-                'supplier'=>$tadex ? 'TADEX' : 'SHENGFENG', 'invoice'=>$reference, 'currency'=>$currency];
+                'supplier'=>$supplier, 'invoice'=>$reference, 'currency'=>$currency];
         }
         $db->commit();
-        echo json_encode(['companyId'=>$company['id'], 'receipts'=>$receipts], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        echo json_encode(['companyId'=>$company['id'], 'receipts'=>$receipts, 'stockReferences'=>$stockReferences], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
         exit;
     }
     $range = $query('SELECT MIN(statement_date) AS first_date,MAX(statement_date) AS last_date FROM finance_statements WHERE company_id=?', [$companyId])->fetch();
@@ -64,7 +76,9 @@ try {
         LEFT JOIN bank_transaction_meta m ON m.transaction_id=t.id AND m.company_id=t.company_id
         WHERE t.company_id=? AND t.amount<0 AND (
           UPPER(t.partner) LIKE '%TADEX%' OR UPPER(t.reference) LIKE '%TADEX%'
-          OR UPPER(t.partner) LIKE '%SHENGFENG%' OR UPPER(t.reference) LIKE '%SHENGFENG%'
+          OR UPPER(t.partner) LIKE '%SHENGFEN%' OR UPPER(t.reference) LIKE '%SHENGFEN%'
+          OR UPPER(t.partner) LIKE '%HUIDA%' OR UPPER(t.reference) LIKE '%HUIDA%'
+          OR UPPER(t.partner) LIKE '%LANGFANG%' OR UPPER(t.reference) LIKE '%LANGFANG%'
           OR a.name LIKE '%53201200' OR a.name LIKE '%53201300'
         ) ORDER BY t.transaction_date,t.id", [$companyId])->fetchAll();
     if (count($rows) > 20000) throw new RuntimeException('Limit');
@@ -72,9 +86,7 @@ try {
     $documentIds = [];
     foreach ($rows as $row) {
         $description = strtoupper($row['partner'] . ' ' . $row['reference']);
-        $tadex = (bool)preg_match('/\bTADEX\b/', $description);
-        $shengfeng = (bool)preg_match('/\bSHENGFENG\b/', $description);
-        $supplier = $tadex === $shengfeng ? null : ($tadex ? 'TADEX' : 'SHENGFENG');
+        $supplier = $supplierFor($description);
         $fee = $row['category'] === 'BANK_FEE' || preg_match('/PROVIZIJ|NAKNAD|BANK.*FEE|TROSKOVI INO BANKE/', $description);
         // Principal funding on account 50 and FX purchases are not a second supplier payment.
         if ($row['category'] === 'TRANSFER' || preg_match('/KUPOPRODAJ|FX SPOT|PRENOS.*VLASTIT|PRENOS.*SOPSTVEN|KONVERZIJA VALUTE/', $description)) continue;
