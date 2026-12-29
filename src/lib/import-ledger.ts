@@ -15,7 +15,8 @@ export function byArrival(containers: ImportContainer[], payments: ImportPayment
       if (a.status===b.status) return 0;
       return a.status==="received" ? 1 : -1;
     }
-    return (a.expectedArrival || "9999-12-31").localeCompare(b.expectedArrival || "9999-12-31")
+    return Number(!!b.nextArrival) - Number(!!a.nextArrival)
+      || (a.expectedArrival || "9999-12-31").localeCompare(b.expectedArrival || "9999-12-31")
       || rank[a.status]-rank[b.status]
       || fallback(a).localeCompare(fallback(b))
       || a.name.localeCompare(b.name,"bs",{numeric:true});

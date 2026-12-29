@@ -72,6 +72,9 @@ function db() {
         expected_arrival TEXT
       );
       CREATE TABLE IF NOT EXISTS import_manual_payments (payment_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS import_next_arrival (
+        id INTEGER PRIMARY KEY CHECK(id=1), container_id TEXT NOT NULL REFERENCES import_containers(id) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS import_source_info (
         id INTEGER PRIMARY KEY CHECK(id=1), parser TEXT NOT NULL DEFAULT '', stock_refs TEXT NOT NULL DEFAULT '[]'
       );
@@ -148,6 +151,7 @@ export function applyImportReceipts(input: unknown, expectedCompanyId: string) {
       if (!inserted.changes) continue;
       database.prepare("UPDATE import_containers SET status='received' WHERE id=?").run(id);
       database.prepare("UPDATE import_container_info SET production=0 WHERE id=?").run(id);
+      database.prepare("DELETE FROM import_next_arrival WHERE container_id=?").run(id);
       audit("nalto_received", {containerId:id, ...r});
       received++;
     }
@@ -199,6 +203,9 @@ export function getImportsOverview(): ImportsOverview {
     FROM import_containers c LEFT JOIN import_container_info d ON c.id=d.id
     LEFT JOIN import_container_receipts r ON r.container_id=c.id AND c.status='received'
     ORDER BY c.created_at DESC,c.id`).all() as ImportContainer[];
+  const next = database.prepare("SELECT container_id FROM import_next_arrival WHERE id=1").get() as {container_id:string}|undefined;
+  const first = next && containers.find(c=>c.id===next.container_id && c.status!=="received");
+  if (first) first.nextArrival = true;
   const allocations = (database.prepare("SELECT id,payment_id AS paymentId,container_id AS containerId,amount_minor AS amountMinor,request_id LIKE 'auto:%' AS automatic FROM import_allocations ORDER BY created_at,id").all() as Array<Omit<ImportAllocation,"automatic">&{automatic:number}>).map(a=>({...a,automatic:!!a.automatic}));
   const amounts = new Map<string, number>();
   for (const a of allocations) amounts.set(a.paymentId, (amounts.get(a.paymentId) || 0) + a.amountMinor);
@@ -236,7 +243,7 @@ export function saveImportBankDocument(id: string, hash: string, rows: ImportBan
 
 export function saveImportContainer(input: unknown) {
   const value = z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(80),
-    expectedArrival: z.iso.date().nullish(),
+    expectedArrival: z.iso.date().nullish(), nextArrival: z.boolean().optional(),
     notes: z.string().trim().max(1000), supplier: z.enum(importSupplierIds).nullish(), status: z.enum(["planned", "production", "in_transit", "received"]) }).parse(input);
   const status = value.status === "production" ? "planned" : value.status;
   const id = value.id || randomUUID();
@@ -252,6 +259,11 @@ export function saveImportContainer(input: unknown) {
       ON CONFLICT(id) DO UPDATE SET production=excluded.production, supplier=excluded.supplier,
       expected_arrival=CASE WHEN ? THEN excluded.expected_arrival ELSE import_container_info.expected_arrival END`)
       .run(id, Number(value.status === "production"), value.supplier || null, value.expectedArrival ?? null, Number(value.expectedArrival !== undefined));
+    if (status==="received" || value.nextArrival===false) {
+      database.prepare("DELETE FROM import_next_arrival WHERE container_id=?").run(id);
+    } else if (value.nextArrival) {
+      database.prepare("INSERT OR REPLACE INTO import_next_arrival(id,container_id) VALUES(1,?)").run(id);
+    }
     audit("container_saved", { ...value, id });
   }).immediate();
 }

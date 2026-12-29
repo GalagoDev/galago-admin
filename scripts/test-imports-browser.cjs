@@ -57,6 +57,7 @@ async function main() {
   await page.getByRole("button",{name:"Novi kontejner"}).click();
   await page.getByLabel("Kontejner / oznaka uvoza").fill("MSMU4017564");
   await page.getByLabel("Očekivani dolazak").fill("2027-02-04");
+  await page.getByRole("checkbox",{name:"Stiže prvi"}).check();
   await page.getByLabel("Napomena / faktura").fill("Test container");
   await page.getByRole("button",{name:"Sačuvaj",exact:true}).click();
   await page.locator("summary").filter({hasText:"MSMU4017564"}).waitFor();
@@ -84,6 +85,7 @@ async function main() {
   await page.getByRole("button",{name:"Zatvori obavijest"}).click();
   await view("Kontejneri");
   assert.equal(await page.locator("summary").first().locator("time").getAttribute("datetime"),"2027-02-04");
+  assert.equal(await page.locator("summary").first().getByText("Stiže prvi",{exact:true}).count(),1);
   await page.locator("summary").filter({hasText:"MSMU4017564"}).click();
   await page.getByRole("button",{name:"Dodaj PDF fakturu"}).click();
   const {PDFDocument,StandardFonts}=require("pdf-lib");const pdf=await PDFDocument.create();const font=await pdf.embedFont(StandardFonts.Helvetica);const pdfPage=pdf.addPage();

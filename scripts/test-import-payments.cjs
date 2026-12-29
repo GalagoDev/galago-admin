@@ -248,6 +248,8 @@ async function main() {
   for (const bad of [{supplier:"SHENGFENG"},{currency:"EUR"},{invoice:"202602"},{invoice:"202602-GLG-01"}])
     assert.equal(apply({...receipt,...bad}),0);
   assert.equal(apply(receipt,{...receipt,id:"split"}),0,"ambiguous deliveries not closed");
+  lib.saveImportContainer({...newContainer,status:"production",nextArrival:true});
+  assert.equal(lib.getImportsOverview().containers[0].nextArrival,true);
   assert.equal(lib.applyImportReceipts({companyId:"company-a",receipts:[receipt],stockReferences:incoming.stockReferences},"company-a"),1);
   assert.deepEqual(lib.getImportsOverview().stockReferences,incoming.stockReferences);
   assert.equal(apply(receipt),0,"idempotent receipt sync");
@@ -263,6 +265,7 @@ async function main() {
   assert.notEqual(closed.containers.find(c=>c.id===existing.id).status,"received");
   lib.saveImportContainer({...arrived,status:"in_transit"});
   assert.equal(apply(receipt),0,"manual reopening respected");
+  assert.equal(lib.getImportsOverview().containers.some(c=>c.nextArrival),false,"receipt releases priority");
   assert.equal(lib.getImportsOverview().containers.find(c=>c.id===newContainer.id).status,"in_transit");
   const box=(id,status,expectedArrival=null,createdAt="2026-12-29")=>({id,name:id,status,expectedArrival,createdAt});
   const boxes=[box("archive","received","2025-01-01"),box("B","planned"),box("A","planned"),
@@ -279,8 +282,16 @@ async function main() {
   assert.throws(()=>lib.saveImportContainer({...edit,expectedArrival:"2027-02-30"}));
   lib.saveImportContainer(edit);
   assert.equal(lib.getImportsOverview().containers[0].expectedArrival,"2027-01-12");
+  lib.saveImportContainer({...existing,nextArrival:true});
+  assert.equal(lib.getImportsOverview().containers[0].id,existing.id,"known sequence overrides ETA");
+  lib.saveImportContainer({...edit,nextArrival:true});
+  assert.deepEqual(lib.getImportsOverview().containers.filter(c=>c.nextArrival).map(c=>c.id),[edit.id]);
+  lib.saveImportContainer({...edit,status:"received"});
+  lib.saveImportContainer(edit);
+  assert.equal(lib.getImportsOverview().containers.some(c=>c.nextArrival),false,"manual receipt releases priority");
   lib.saveImportContainer({...edit,expectedArrival:null});
   assert.equal(lib.getImportsOverview().containers.find(c=>c.id===edit.id).expectedArrival,null);
+  assert.deepEqual(lib.getImportsOverview().allocations,baseline.allocations);
   console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis, manual undo, Nalto receipts and arrival dates.");
   database.close();
 }

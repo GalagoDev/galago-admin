@@ -31,13 +31,16 @@ function ContainerForm({ initial, run, pending, close }: { initial: ImportContai
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     if (await run({ action: "saveContainer", id: initial?.id, supplier: data.get("supplier") as ImportSupplier || null,
-      expectedArrival: String(data.get("expectedArrival") || "") || null,
+      expectedArrival: String(data.get("expectedArrival") || "") || null, nextArrival:data.has("nextArrival"),
       name: String(data.get("name")), notes: String(data.get("notes")), status: String(data.get("status")) as ImportContainer["status"] })) close();
   }}>
     <label className="space-y-2 text-xs text-neutral-400"><span>Kontejner / oznaka uvoza</span><input className={inputClass} name="name" defaultValue={initial?.name} maxLength={80} required autoFocus /></label>
     <label className="space-y-2 text-xs text-neutral-400"><span>Status</span><select className={inputClass} name="status" defaultValue={initial?.status || "planned"}>{Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
     <label className="space-y-2 text-xs text-neutral-400"><span>Dobavljač</span><select name="supplier" defaultValue={initial?.supplier||""} className={inputClass}><option value="">Prema fakturi</option>{Object.entries(importSuppliers).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
     <label className="min-w-0 space-y-2 text-xs text-neutral-400"><span>Očekivani dolazak</span><input className={inputClass} type="date" name="expectedArrival" defaultValue={initial?.expectedArrival || ""}/></label>
+    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-neutral-200 sm:col-span-2">
+      <input className="size-4 accent-sky-300" type="checkbox" name="nextArrival" defaultChecked={initial?.nextArrival}/>Stiže prvi
+    </label>
     <label className="space-y-2 text-xs text-neutral-400 sm:col-span-2"><span>Napomena / faktura</span><textarea className={inputClass} rows={2} name="notes" maxLength={1000} defaultValue={initial?.notes} /></label>
     <div className="flex gap-2 sm:col-span-2"><button disabled={pending} className={primaryClass}><Save size={16} />Sačuvaj</button><button type="button" className={buttonClass} onClick={close}><X size={16} />Odustani</button></div>
   </form>;
@@ -231,6 +234,7 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="min-w-0 break-words text-base font-semibold [overflow-wrap:anywhere]">{container.name}</span><span className={`inline-flex items-center gap-1.5 text-xs ${shipmentColor}`}><ShipmentIcon size={14} className="shrink-0" />{statuses[container.status]}</span></div>
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-400">{invoice && <span className="min-w-0 break-words [overflow-wrap:anywhere]">Faktura {invoice.number || "bez broja"} · {importSuppliers[invoice.supplier]}</span>}<span>Uplate: {paymentCount}{feeCount > 0 ? ` · Provizije: ${feeCount}` : ""}</span></div>
                   {container.receiptDate && <p className="mt-2 break-words text-xs text-emerald-200">Nalto · {container.receiptNumber} · {dateLabel(container.receiptDate)}</p>}
+                  {!archive && container.nextArrival && <p className="mt-2 text-xs font-medium text-emerald-300">Stiže prvi</p>}
                   {!archive && container.expectedArrival && <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-sky-200">
                     <CalendarDays size={14}/>Očekivani dolazak: <time dateTime={container.expectedArrival}>{dateLabel(container.expectedArrival)}</time>
                   </p>}
