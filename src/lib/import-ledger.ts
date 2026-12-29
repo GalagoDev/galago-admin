@@ -1,4 +1,26 @@
-import { creditedAmount, importInvoiceProgress, type ImportInvoice, type ImportPayment, type ImportsOverview, type ImportSupplier, type ImportCurrency } from "./import-payments-types";
+import { creditedAmount, importInvoiceProgress, type ImportContainer, type ImportInvoice, type ImportPayment, type ImportsOverview, type ImportSupplier, type ImportCurrency } from "./import-payments-types";
+
+export function byArrival(containers: ImportContainer[], payments: ImportPayment[], allocations: ImportsOverview["allocations"]) {
+  const dates = new Map(payments.filter(p=>p.available && !p.ignored && p.kind==="payment").map(p=>[p.id,p.date]));
+  const firstPayment = new Map<string,string>();
+  for (const a of allocations) {
+    const date = dates.get(a.paymentId);
+    if (date && date < (firstPayment.get(a.containerId) ?? "9999-12-31")) firstPayment.set(a.containerId,date);
+  }
+  const rank = { in_transit:0, production:1, planned:2, received:3 };
+  // Unscheduled shipments precede production and orders. Deposits order the backlog, not the voyage.
+  const fallback = (c:ImportContainer) => (c.status==="in_transit" ? c.createdAt : firstPayment.get(c.id) ?? c.createdAt) ?? "";
+  return [...containers].sort((a,b)=>{
+    if (a.status==="received" || b.status==="received") {
+      if (a.status===b.status) return 0;
+      return a.status==="received" ? 1 : -1;
+    }
+    return (a.expectedArrival || "9999-12-31").localeCompare(b.expectedArrival || "9999-12-31")
+      || rank[a.status]-rank[b.status]
+      || fallback(a).localeCompare(fallback(b))
+      || a.name.localeCompare(b.name,"bs",{numeric:true});
+  });
+}
 
 export const invoiceKey = (s: string) => s.trim().toUpperCase().replace(/\s*([/-])\s*/g, "$1");
 

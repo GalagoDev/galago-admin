@@ -56,9 +56,11 @@ async function main() {
   for(const name of ["Pregled","Računi","Lager","Statistika","Reklame"])assert.equal(await nav.getByRole("link",{name,exact:true}).count(),0);
   await page.getByRole("button",{name:"Novi kontejner"}).click();
   await page.getByLabel("Kontejner / oznaka uvoza").fill("MSMU4017564");
+  await page.getByLabel("Očekivani dolazak").fill("2027-02-04");
   await page.getByLabel("Napomena / faktura").fill("Test container");
   await page.getByRole("button",{name:"Sačuvaj",exact:true}).click();
   await page.locator("summary").filter({hasText:"MSMU4017564"}).waitFor();
+  await page.locator("summary").first().getByText("04.02.2027",{exact:true}).waitFor();
   await view("Uplate");
   let row=page.locator("article").filter({hasText:"TEST-UNKNOWN-001"});
   await row.getByLabel("Dobavljač uplate").selectOption("SHENGFENG");
@@ -69,7 +71,7 @@ async function main() {
   await row.getByLabel("Iznos (USD)").fill("2500,50");
   await row.getByRole("button",{name:"Sačuvaj raspored"}).click();
   await row.getByText("Preostalo 3.499,50 USD").waitFor();
-  await page.reload();
+  await page.reload({waitUntil:"networkidle"});
   await view('Uplate');
   row=page.locator("article").filter({hasText:"TEST-UNKNOWN-001"});
   await row.getByText("Preostalo 3.499,50 USD").waitFor();
@@ -81,6 +83,7 @@ async function main() {
   await row.getByRole("button",{name:"Rasporedi",exact:true}).click();
   await page.getByRole("button",{name:"Zatvori obavijest"}).click();
   await view("Kontejneri");
+  assert.equal(await page.locator("summary").first().locator("time").getAttribute("datetime"),"2027-02-04");
   await page.locator("summary").filter({hasText:"MSMU4017564"}).click();
   await page.getByRole("button",{name:"Dodaj PDF fakturu"}).click();
   const {PDFDocument,StandardFonts}=require("pdf-lib");const pdf=await PDFDocument.create();const font=await pdf.embedFont(StandardFonts.Helvetica);const pdfPage=pdf.addPage();

@@ -6,7 +6,7 @@ import { getImportPaymentsConfig } from "@/lib/import-payments-config";
 import type { ImportAllocation, ImportContainer, ImportInvoice, ImportInvoiceDraft, ImportPayment, ImportsOverview, SourcePayment } from "@/lib/import-payments-types";
 import { importSupplierIds, isImportSupplier, parseImportMoney } from "@/lib/import-payments-types";
 import { importBankParserVersion, type ImportBankRow } from "@/lib/import-bank-parser";
-import { automaticLinks, invoiceKey } from "@/lib/import-ledger";
+import { automaticLinks, byArrival, invoiceKey } from "@/lib/import-ledger";
 
 export const sourceSnapshotSchema = z.object({
   companyId: z.string().min(1).max(64),
@@ -68,7 +68,8 @@ function db() {
         id TEXT PRIMARY KEY, hash TEXT NOT NULL, rows_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS import_container_info (
-        id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT
+        id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT,
+        expected_arrival TEXT
       );
       CREATE TABLE IF NOT EXISTS import_manual_payments (payment_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS import_source_info (
@@ -80,6 +81,9 @@ function db() {
         purchase_id TEXT NOT NULL UNIQUE, number TEXT NOT NULL, delivery_date TEXT NOT NULL
       );
     `);
+    if (!database.prepare("SELECT 1 FROM pragma_table_info('import_container_info') WHERE name='expected_arrival'").get()) {
+      database.exec("ALTER TABLE import_container_info ADD COLUMN expected_arrival TEXT");
+    }
     initialized = true;
   }
   return database;
@@ -191,7 +195,7 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
 export function getImportsOverview(): ImportsOverview {
   const database = db();
   const containers = database.prepare(`SELECT c.id,c.name,c.notes,CASE WHEN d.production=1 THEN 'production' ELSE c.status END AS status,
-    d.supplier, r.number AS receiptNumber, r.delivery_date AS receiptDate
+    d.supplier, c.created_at AS createdAt, d.expected_arrival AS expectedArrival, r.number AS receiptNumber, r.delivery_date AS receiptDate
     FROM import_containers c LEFT JOIN import_container_info d ON c.id=d.id
     LEFT JOIN import_container_receipts r ON r.container_id=c.id AND c.status='received'
     ORDER BY c.created_at DESC,c.id`).all() as ImportContainer[];
@@ -210,7 +214,7 @@ export function getImportsOverview(): ImportsOverview {
   };
   const invoices = (database.prepare("SELECT data_json FROM import_container_invoices").all() as Array<{ data_json: string }>).map(row => JSON.parse(row.data_json) as ImportInvoice);
   const refs = database.prepare("SELECT stock_refs FROM import_source_info WHERE id=1").get() as {stock_refs:string};
-  return { containers, payments, allocations, invoices, stockReferences:JSON.parse(refs.stock_refs), lastSyncAt: state.last_success_at, sourceFrom: state.source_from,
+  return { containers:byArrival(containers,payments,allocations), payments, allocations, invoices, stockReferences:JSON.parse(refs.stock_refs), lastSyncAt: state.last_success_at, sourceFrom: state.source_from,
     sourceThrough: state.source_through, error: state.last_error, companyId: state.company_id,
     configured: Boolean(getImportPaymentsConfig()) };
 }
@@ -232,6 +236,7 @@ export function saveImportBankDocument(id: string, hash: string, rows: ImportBan
 
 export function saveImportContainer(input: unknown) {
   const value = z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(80),
+    expectedArrival: z.iso.date().nullish(),
     notes: z.string().trim().max(1000), supplier: z.enum(importSupplierIds).nullish(), status: z.enum(["planned", "production", "in_transit", "received"]) }).parse(input);
   const status = value.status === "production" ? "planned" : value.status;
   const id = value.id || randomUUID();
@@ -243,7 +248,10 @@ export function saveImportContainer(input: unknown) {
       const data = getImportsOverview();
       if (value.supplier && (data.invoices.some(i=>i.containerId===id && i.supplier!==value.supplier) || data.allocations.some(a=>a.containerId===id && data.payments.find(p=>p.id===a.paymentId)?.supplier!==value.supplier))) throw new Error("Dobavljač se razlikuje od fakture ili uplata.");
     } else database.prepare("INSERT INTO import_containers(id,name,notes,status) VALUES(?,?,?,?)").run(id, value.name, value.notes, status);
-    database.prepare("INSERT OR REPLACE INTO import_container_info(id,production,supplier) VALUES(?,?,?)").run(id, Number(value.status === "production"), value.supplier || null);
+    database.prepare(`INSERT INTO import_container_info(id,production,supplier,expected_arrival) VALUES(?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET production=excluded.production, supplier=excluded.supplier,
+      expected_arrival=CASE WHEN ? THEN excluded.expected_arrival ELSE import_container_info.expected_arrival END`)
+      .run(id, Number(value.status === "production"), value.supplier || null, value.expectedArrival ?? null, Number(value.expectedArrival !== undefined));
     audit("container_saved", { ...value, id });
   }).immediate();
 }

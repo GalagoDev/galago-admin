@@ -119,22 +119,22 @@ export function Preparations({groups, upload, transactions, history=false}:Prepa
 
 export function Incoming({data,open,upload,transactions}:Props & PreparationActions){
   const [filter,setFilter]=useState(""),[supplier,setSupplier]=useState(""),[status,setStatus]=useState("");
-  const groups=new Map<string,{name:string;qty:number;containers:Map<string,number>}>();
+  const groups=new Map<string,{name:string;qty:number;arrivalIndex:number;containers:Map<string,number>}>();
   const missing=[];
-  for(const c of data.containers){
+  for(const [arrivalIndex,c] of data.containers.entries()){
     const i=data.invoices.find(i=>i.containerId===c.id);
     if(c.status==="received" || (status && c.status!==status) || (supplier && supplier!==(i?.supplier || c.supplier))) continue;
     if(!i?.items?.length) missing.push(c);
     for(const [index,line] of (i?.items??[]).entries()){
       if(!line.name.toLowerCase().includes(filter.toLowerCase())) continue;
       const key=/^Stavka \d+$/.test(line.name) ? c.id+":"+index : line.name.toLowerCase().trim().replace(/\s+/g," ");
-      const g=groups.get(key)??{name:line.name,qty:0,containers:new Map<string,number>()};
+      const g=groups.get(key)??{name:line.name,qty:0,arrivalIndex,containers:new Map<string,number>()};
       g.qty+=line.quantity;
       g.containers.set(c.id,(g.containers.get(c.id)||0)+line.quantity);
       groups.set(key,g);
     }
   }
-  const rows=[...groups.values()].sort((a,b)=>b.qty-a.qty);
+  const rows=[...groups.values()].sort((a,b)=>a.arrivalIndex-b.arrivalIndex || b.qty-a.qty);
   const preparing=pendingImports(data).filter(g=>(!supplier||g.supplier===supplier) &&
     (g.reference+" "+importSuppliers[g.supplier]).toLowerCase().includes(filter.toLowerCase()));
   return <section className="py-5">
@@ -143,13 +143,13 @@ export function Incoming({data,open,upload,transactions}:Props & PreparationActi
       <select className={field} value={supplier} aria-label="Dobavljač robe" onChange={e=>setSupplier(e.target.value)}><option value="">Svi dobavljači</option>{suppliers.map(s=><option key={s} value={s}>{importSuppliers[s]}</option>)}</select>
       <select className={field} value={status} aria-label="Status robe" onChange={e=>setStatus(e.target.value)}><option value="">Sva roba u dolasku</option>{Object.entries(statuses).filter(([s])=>s!=="received").map(([s,n])=><option key={s} value={s}>{n}</option>)}</select>
     </div>
-    {(!status || status==="planned") && <Preparations groups={preparing} upload={upload} transactions={transactions}/>}
     <h2 className="mt-6 text-sm font-semibold">Artikli: {rows.length} · Komada: {rows.reduce((s,r)=>s+r.qty,0)}</h2>
-    {missing.map(c=><button className="mr-3 mt-2 text-xs text-amber-200 underline" onClick={()=>open(c.id)} key={c.id}>Bez stavki: {c.name}</button>)}
     <div className="mt-4 divide-y divide-white/10">{rows.map((r,k)=><div key={k} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 py-3 text-sm sm:grid-cols-[2fr_1fr_2fr]">
       <div className="break-words">{r.name}</div><strong className="text-emerald-300">{r.qty} kom.</strong>
       <div className="col-span-2 flex flex-wrap gap-3 sm:col-span-1">{[...r.containers].map(([id,num])=>{const c=data.containers.find(c=>c.id===id)!;return <button key={id} className="text-left text-xs text-sky-200" onClick={()=>open(id)}>{c.name} · {num} kom. · {statuses[c.status]}</button>})}</div>
     </div>)}</div>
     {!rows.length && <p className="py-6 text-neutral-400">Nema artikala za ovaj prikaz.</p>}
+    {missing.map(c=><button className="mr-3 mt-2 text-xs text-amber-200 underline" onClick={()=>open(c.id)} key={c.id}>Bez stavki: {c.name}</button>)}
+    {(!status || status==="planned") && <Preparations groups={preparing} upload={upload} transactions={transactions}/>}
   </section>
 }

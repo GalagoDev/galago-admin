@@ -39,6 +39,8 @@ export type ImportContainer = {
   name: string;
   notes: string;
   status: "planned" | "production" | "in_transit" | "received";
+  expectedArrival?: string | null;
+  createdAt?: string;
   supplier?: ImportSupplier | null;
   receiptNumber?: string | null;
   receiptDate?: string | null;

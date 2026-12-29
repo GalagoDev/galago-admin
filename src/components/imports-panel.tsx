@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, useTransition } from "react";
-import { Check, ChevronRight, Container, FileText, LoaderCircle, PackageCheck, Pencil, Plus, RefreshCw, Save, Search, Trash2, Truck, Upload, Undo2, X } from "lucide-react";
+import { CalendarDays, Check, ChevronRight, Container, FileText, LoaderCircle, PackageCheck, Pencil, Plus, RefreshCw, Save, Search, Trash2, Truck, Upload, Undo2, X } from "lucide-react";
 import { updateImportsAction, type ImportCommand } from "@/app/actions/imports";
 import { formatImportMoney, importSuppliers, type ImportContainer, type ImportCurrency, type ImportPayment, type ImportSupplier, type ImportsOverview } from "@/lib/import-payments-types";
 import { ImportInvoiceEditor, ImportInvoiceProgress } from "@/components/import-invoice-panel";
@@ -30,11 +30,14 @@ function ContainerForm({ initial, run, pending, close }: { initial: ImportContai
   return <form className="grid gap-4 border-y border-white/10 py-5 sm:grid-cols-2" onSubmit={async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    if (await run({ action: "saveContainer", id: initial?.id, supplier: data.get("supplier") as ImportSupplier || null, name: String(data.get("name")), notes: String(data.get("notes")), status: String(data.get("status")) as ImportContainer["status"] })) close();
+    if (await run({ action: "saveContainer", id: initial?.id, supplier: data.get("supplier") as ImportSupplier || null,
+      expectedArrival: String(data.get("expectedArrival") || "") || null,
+      name: String(data.get("name")), notes: String(data.get("notes")), status: String(data.get("status")) as ImportContainer["status"] })) close();
   }}>
     <label className="space-y-2 text-xs text-neutral-400"><span>Kontejner / oznaka uvoza</span><input className={inputClass} name="name" defaultValue={initial?.name} maxLength={80} required autoFocus /></label>
     <label className="space-y-2 text-xs text-neutral-400"><span>Status</span><select className={inputClass} name="status" defaultValue={initial?.status || "planned"}>{Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
     <label className="space-y-2 text-xs text-neutral-400"><span>Dobavljač</span><select name="supplier" defaultValue={initial?.supplier||""} className={inputClass}><option value="">Prema fakturi</option>{Object.entries(importSuppliers).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    <label className="min-w-0 space-y-2 text-xs text-neutral-400"><span>Očekivani dolazak</span><input className={inputClass} type="date" name="expectedArrival" defaultValue={initial?.expectedArrival || ""}/></label>
     <label className="space-y-2 text-xs text-neutral-400 sm:col-span-2"><span>Napomena / faktura</span><textarea className={inputClass} rows={2} name="notes" maxLength={1000} defaultValue={initial?.notes} /></label>
     <div className="flex gap-2 sm:col-span-2"><button disabled={pending} className={primaryClass}><Save size={16} />Sačuvaj</button><button type="button" className={buttonClass} onClick={close}><X size={16} />Odustani</button></div>
   </form>;
@@ -212,7 +215,6 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
           </div>
           <span className="text-xs text-neutral-400">Neraspoređene uplate: {unassigned.filter(p => p.kind === "payment").length}</span>
         </div>
-        {!archive && <Preparations groups={preparations} upload={upload} transactions={transactions} history/>}
         {!containers.length && <p className="py-5 text-sm text-neutral-500">{archive?"Nema zaprimljenih kontejnera.":"Nema aktivnih kontejnera s potvrđenom oznakom."}</p>}
         <div className="space-y-3">{containers.map(container => {
           const invoice = data.invoices.find(i => i.containerId === container.id);
@@ -229,6 +231,9 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="min-w-0 break-words text-base font-semibold [overflow-wrap:anywhere]">{container.name}</span><span className={`inline-flex items-center gap-1.5 text-xs ${shipmentColor}`}><ShipmentIcon size={14} className="shrink-0" />{statuses[container.status]}</span></div>
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-400">{invoice && <span className="min-w-0 break-words [overflow-wrap:anywhere]">Faktura {invoice.number || "bez broja"} · {importSuppliers[invoice.supplier]}</span>}<span>Uplate: {paymentCount}{feeCount > 0 ? ` · Provizije: ${feeCount}` : ""}</span></div>
                   {container.receiptDate && <p className="mt-2 break-words text-xs text-emerald-200">Nalto · {container.receiptNumber} · {dateLabel(container.receiptDate)}</p>}
+                  {!archive && container.expectedArrival && <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-sky-200">
+                    <CalendarDays size={14}/>Očekivani dolazak: <time dateTime={container.expectedArrival}>{dateLabel(container.expectedArrival)}</time>
+                  </p>}
                 </div>
                 <span title="Detalji kontejnera" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/15 text-neutral-300 group-hover:bg-white/5"><ChevronRight size={18} className="transition-transform group-open:rotate-90" /></span>
               </div>
@@ -241,6 +246,7 @@ export function ImportsPanel({ initial, receiptError = false }: { initial: Impor
             </div>
           </details>;
         })}</div>
+        {!archive && <Preparations groups={preparations} upload={upload} transactions={transactions} history/>}
       </section>}
       {page==="payments" && (unknown.length>0 || unavailable.length>0) && <p className="pt-3 text-sm text-amber-200">Za potvrdu: {unknown.length+unavailable.length} · Izostavljeno iz obračuna</p>}
       {page==="payments" && <section className="border-t border-white/10 pt-5" aria-label="Bankovne isplate">

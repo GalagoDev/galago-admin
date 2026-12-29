@@ -7,6 +7,8 @@ const os = require("node:os");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "galago-import-invoice-test-"));
 process.env.STORAGE_DIR = temp;
 database.pragma("foreign_keys=ON");
+// An existing installation must keep its container metadata when the ETA column is added.
+database.exec("CREATE TABLE import_container_info (id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT)");
 const root = path.resolve(__dirname, ".."), resolve = Module._resolveFilename, load = Module._load;
 Module._resolveFilename = function(request, parent, ...rest) { return resolve.call(this, request.startsWith("@/") ? path.join(root, "src", request.slice(2)) : request, parent, ...rest); };
 Module._extensions[".ts"] = (module, file) => module._compile(ts.transpileModule(fs.readFileSync(file, "utf8"), {
@@ -150,7 +152,7 @@ async function main() {
   const original=await download.GET(new Request("https://test.local"),{params:Promise.resolve({id:draft.fileId})});
   assert.equal(original.status,200); assert.equal(original.headers.get("cache-control"),"private, no-store");
   await assert.rejects(()=>uploadImportInvoice(containers[1].id,new File(["not a PDF"],"bad.pdf")),/ispravan PDF/);
-  const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks,pendingImports}=require("../src/lib/import-ledger.ts");
+  const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks,pendingImports,byArrival}=require("../src/lib/import-ledger.ts");
   const {invoiceAdjustment}=require("../src/lib/import-payments-types.ts");
   const confirmed={supplier:"HUIDA",currency:"EUR",number:"NEW-1234",containerId:"shipment",totalMinor:105000,printedTotal:100000,
     settlement:{references:["OLD-1234"],adjustmentMinor:5000,credit:{paymentId:"advance",sentMinor:40000,receivedMinor:39500}}};
@@ -262,7 +264,24 @@ async function main() {
   lib.saveImportContainer({...arrived,status:"in_transit"});
   assert.equal(apply(receipt),0,"manual reopening respected");
   assert.equal(lib.getImportsOverview().containers.find(c=>c.id===newContainer.id).status,"in_transit");
-  console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis, manual undo and Nalto receipts.");
+  const box=(id,status,expectedArrival=null,createdAt="2026-12-29")=>({id,name:id,status,expectedArrival,createdAt});
+  const boxes=[box("archive","received","2025-01-01"),box("B","planned"),box("A","planned"),
+    box("08","in_transit",null,"2026-11-16 09:35:09"),box("07","in_transit",null,"2026-11-16 09:34:56"),
+    box("later","in_transit","2027-02-04"),box("factory","production"),box("first","planned","2027-01-12")];
+  const payments=[{date:"2026-12-15"},{date:"2026-12-01"},{date:"2026-10-01",ignored:true},
+    {date:"2026-10-02",available:false},{date:"2026-10-03",kind:"fee"}].map((p,id)=>({id,available:true,kind:"payment",...p}));
+  const advances=payments.map(p=>({paymentId:p.id,containerId:p.id===1?"B":"A"}));
+  assert.deepEqual(byArrival(boxes,payments,advances).map(c=>c.id),["first","later","07","08","factory","B","A","archive"]);
+  assert.equal(boxes[0].id,"archive");
+  const edit={id:newContainer.id,name:newContainer.name,notes:newContainer.notes,status:"planned",supplier:newContainer.supplier};
+  lib.saveImportContainer({...edit,expectedArrival:"2027-01-12"});
+  assert.equal(lib.getImportsOverview().containers[0].id,edit.id);
+  assert.throws(()=>lib.saveImportContainer({...edit,expectedArrival:"2027-02-30"}));
+  lib.saveImportContainer(edit);
+  assert.equal(lib.getImportsOverview().containers[0].expectedArrival,"2027-01-12");
+  lib.saveImportContainer({...edit,expectedArrival:null});
+  assert.equal(lib.getImportsOverview().containers.find(c=>c.id===edit.id).expectedArrival,null);
+  console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis, manual undo, Nalto receipts and arrival dates.");
   database.close();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

@@ -9,7 +9,7 @@ import { z } from "zod";
 
 const commandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync") }),
-  z.object({ action: z.literal("saveContainer"), id: z.string().uuid().optional(), name: z.string().max(80), notes: z.string().max(1000), supplier:z.enum(importSupplierIds).nullish(), status: z.enum(["planned","production", "in_transit", "received"]) }),
+  z.object({ action: z.literal("saveContainer"), id: z.string().uuid().optional(), name: z.string().max(80), notes: z.string().max(1000), supplier:z.enum(importSupplierIds).nullish(), expectedArrival:z.iso.date().nullish(), status: z.enum(["planned","production", "in_transit", "received"]) }),
   z.object({ action: z.literal("removeContainer"), id: z.string().uuid() }),
   z.object({ action: z.literal("classify"), id: z.string().min(1).max(64), supplier: z.enum([...importSupplierIds, "OTHER", ""] as const) }),
   z.object({ action: z.literal("allocate"), paymentId: z.string().min(1).max(64), containerId: z.string().uuid(), amount: z.string().max(30), requestId: z.string().uuid() }),
