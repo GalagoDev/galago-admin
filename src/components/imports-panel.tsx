@@ -100,11 +100,20 @@ function PaymentRow({ payment, data, run, pending }: { payment: ImportPayment; d
   </article>;
 }
 
-export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
+export function ImportsPanel({ initial, receiptError = false }: { initial: ImportsOverview; receiptError?: boolean }) {
   const [page,setPage]=useState<keyof typeof pages>("suppliers");
   const [expanded,setExpanded]=useState<string|null>(null);
-  const open=(id:string)=>{setExpanded(id);setPage("containers");requestAnimationFrame(()=>document.getElementById("container-"+id)?.scrollIntoView({block:"nearest"}));};
   const [data, setData] = useState(initial);
+  const [archive,setArchive]=useState(false);
+  const [receiptUnavailable,setReceiptUnavailable]=useState(receiptError);
+  const archivedCount = data.containers.filter(c=>c.status==="received").length;
+  const containers = data.containers.filter(c=>(c.status==="received")===archive);
+  const open=(id:string, source=data)=>{
+    setArchive(source.containers.find(c=>c.id===id)?.status==="received");
+    setExpanded(id);
+    setPage("containers");
+    requestAnimationFrame(()=>document.getElementById("container-"+id)?.scrollIntoView({block:"nearest"}));
+  };
   const [pending, startTransition] = useTransition();
   const busy = useRef(false);
   const [notice, setNotice] = useState<{ error: boolean; message: string } | null>(null);
@@ -122,8 +131,16 @@ export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
     startTransition(async () => {
       try {
         const result = await updateImportsAction(command);
-        if(result.ok && command.action==="saveInvoice"){const id=result.data.invoices.find(i=>i.fileId===command.fileId)?.containerId; if(id)open(id)}
-        if (result.ok) { setData(result.data); setNotice({ error: false, message: result.message }); }
+        if (result.ok) {
+          if (result.receiptError !== undefined) setReceiptUnavailable(result.receiptError);
+          if (command.action==="saveInvoice") {
+            const id=result.data.invoices.find(i=>i.fileId===command.fileId)?.containerId;
+            if(id) open(id,result.data);
+          }
+          if (command.action==="saveContainer") setArchive(command.status==="received");
+          setData(result.data);
+          setNotice({ error: false, message: result.message });
+        }
         else setNotice({ error: true, message: result.error });
         resolve(result.ok);
       } catch { setNotice({ error: true, message: "Veza je prekinuta. Pokušajte ponovo." }); resolve(false); }
@@ -162,6 +179,7 @@ export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
       </header>
       {notice && <div role={notice.error ? "alert" : "status"} className={`mt-4 flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-sm ${notice.error ? "border-red-300/25 bg-red-300/5 text-red-200" : "border-emerald-300/25 bg-emerald-300/5 text-emerald-200"}`}>{notice.message}<button title="Zatvori obavijest" aria-label="Zatvori obavijest" onClick={() => setNotice(null)}><X size={18} /></button></div>}
       {(!data.configured || data.error) && <p role="alert" className="mt-4 text-sm text-amber-200">{data.error || "Nalto izvor uplata nije povezan."}</p>}
+      {receiptUnavailable && <p role="alert" className="mt-4 text-sm text-amber-200">Nove ulazne kalkulacije iz Nalta nisu provjerene.</p>}
       {editor && <ContainerForm key={editor === "new" ? "new" : editor.id} initial={editor === "new" ? null : editor} pending={pending} run={run} close={() => setEditor(null)} />}
 
       {invoiceEditor==="new" && <ImportInvoiceEditor key="new" containerId="new" choices={data.containers.filter(c=>!data.invoices.some(i=>i.containerId===c.id))} pending={pending} run={run} close={()=>setInvoiceEditor(null)}/>}
@@ -171,9 +189,19 @@ export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
       {page==="suppliers" && <Suppliers data={data} open={open} payments={(key,ref)=>{setPage("payments");setTab("payment");setSupplier(key);setSearch(ref||"");setAssignment(ref!=null?"unassigned":"");setLimit(30)}}/>}
       {page==="products" && <Incoming data={data} open={open}/>}
       {page==="containers" && <section className="py-6" aria-labelledby="container-heading">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 id="container-heading" className="text-lg font-semibold">Kontejneri <span className="ml-2 text-sm font-normal text-neutral-400">{data.containers.length}</span></h2><span className="text-xs text-neutral-400">Neraspoređene uplate: {unassigned.filter(p => p.kind === "payment").length}</span></div>
-        {!data.containers.length && <p className="py-5 text-sm text-neutral-500">Nema dodanih kontejnera.</p>}
-        <div className="space-y-3">{data.containers.map(container => {
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 id="container-heading" className="sr-only">Kontejneri</h2>
+          <div role="group" aria-label="Status kontejnera" className="inline-flex rounded-md border border-white/15 p-0.5">
+            {[false,true].map(isArchive=><button key={String(isArchive)} aria-pressed={archive===isArchive}
+              onClick={()=>{setArchive(isArchive);setExpanded(null)}}
+              className={`min-h-10 rounded px-3 text-sm ${archive===isArchive?"bg-white/10 text-white":"text-neutral-400 hover:text-white"}`}>
+              {isArchive?"Arhiva":"Aktivni"} <span className="ml-1 text-xs tabular-nums text-neutral-400">{isArchive?archivedCount:data.containers.length-archivedCount}</span>
+            </button>)}
+          </div>
+          <span className="text-xs text-neutral-400">Neraspoređene uplate: {unassigned.filter(p => p.kind === "payment").length}</span>
+        </div>
+        {!containers.length && <p className="py-5 text-sm text-neutral-500">{archive?"Nema zaprimljenih kontejnera.":"Nema aktivnih kontejnera."}</p>}
+        <div className="space-y-3">{containers.map(container => {
           const invoice = data.invoices.find(i => i.containerId === container.id);
           const allocations = data.allocations.filter(a => a.containerId === container.id);
           const linked = allocations.flatMap(a => { const p = data.payments.find(p => p.id === a.paymentId); return p ? [{ ...p, amountMinor: a.amountMinor, allocationId: a.id }] : []; });
@@ -187,6 +215,7 @@ export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="min-w-0 break-words text-base font-semibold [overflow-wrap:anywhere]">{container.name}</span><span className={`inline-flex items-center gap-1.5 text-xs ${shipmentColor}`}><ShipmentIcon size={14} className="shrink-0" />{statuses[container.status]}</span></div>
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-400">{invoice && <span className="min-w-0 break-words [overflow-wrap:anywhere]">Faktura {invoice.number || "bez broja"} · {importSuppliers[invoice.supplier]}</span>}<span>Uplate: {paymentCount}{feeCount > 0 ? ` · Provizije: ${feeCount}` : ""}</span></div>
+                  {container.receiptDate && <p className="mt-2 break-words text-xs text-emerald-200">Nalto · {container.receiptNumber} · {dateLabel(container.receiptDate)}</p>}
                 </div>
                 <span title="Detalji kontejnera" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/15 text-neutral-300 group-hover:bg-white/5"><ChevronRight size={18} className="transition-transform group-open:rotate-90" /></span>
               </div>

@@ -202,7 +202,30 @@ async function main() {
   assert.equal(lib.getImportsOverview().containers.length,2);
   assert.equal(lib.getImportInvoiceFile(extraId).containerId,existing.id);
   assert.equal(importInvoiceProgress(lib.getImportsOverview().invoices.find(i=>i.containerId===existing.id),lib.getImportsOverview()).paidMinor,40000);
-  console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis and manual undo.");
+  const baseline=lib.getImportsOverview();
+  const receipt={id:"posted-1",number:"Kalkulacija 2026-000005",date:"2026-12-15",invoice:"202602 - glg",supplier:"TADEX",currency:"USD"};
+  const apply=(...receipts)=>lib.applyImportReceipts({companyId:"company-a",receipts},"company-a");
+  assert.throws(()=>lib.applyImportReceipts({companyId:"other",receipts:[receipt]},"company-a"),/firma/);
+  assert.throws(()=>lib.applyImportReceipts({companyId:"other",receipts:[receipt]},"other"),/firma/);
+  for (const bad of [{supplier:"SHENGFENG"},{currency:"EUR"},{invoice:"202602"},{invoice:"202602-GLG-01"}])
+    assert.equal(apply({...receipt,...bad}),0);
+  assert.equal(apply(receipt,{...receipt,id:"split"}),0,"ambiguous deliveries not closed");
+  assert.equal(apply(receipt),1);
+  assert.equal(apply(receipt),0,"idempotent receipt sync");
+  assert.equal(apply(),0);
+  const closed=lib.getImportsOverview();
+  assert.deepEqual(closed.allocations,baseline.allocations);
+  assert.deepEqual(closed.invoices,baseline.invoices);
+  assert.deepEqual(supplierLedger(closed,"TADEX","USD"),supplierLedger(baseline,"TADEX","USD"));
+  const arrived=closed.containers.find(c=>c.id===newContainer.id);
+  assert.equal(arrived.status,"received","production flag cleared");
+  assert.equal(arrived.receiptNumber,receipt.number);
+  assert.equal(arrived.receiptDate,receipt.date);
+  assert.notEqual(closed.containers.find(c=>c.id===existing.id).status,"received");
+  lib.saveImportContainer({...arrived,status:"in_transit"});
+  assert.equal(apply(receipt),0,"manual reopening respected");
+  assert.equal(lib.getImportsOverview().containers.find(c=>c.id===newContainer.id).status,"in_transit");
+  console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis, manual undo and Nalto receipts.");
   database.close();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

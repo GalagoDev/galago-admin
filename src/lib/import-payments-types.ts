@@ -25,6 +25,8 @@ export type ImportContainer = {
   notes: string;
   status: "planned" | "production" | "in_transit" | "received";
   supplier?: ImportSupplier | null;
+  receiptNumber?: string | null;
+  receiptDate?: string | null;
 };
 export type ImportItem = { name: string; quantity: number; unitMinor: number; valueMinor: number };
 export type ImportCosts = { freight: number; customs: number; forwarding: number; other: number; rate: number };

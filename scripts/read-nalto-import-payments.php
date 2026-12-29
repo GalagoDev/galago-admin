@@ -24,6 +24,37 @@ try {
     };
     $company = $query('SELECT id,name FROM companies WHERE id=?', [$companyId])->fetch();
     if (!$company) throw new RuntimeException('Company');
+    if (($argv[1] ?? '') === '--receipts') {
+        // Only posted stock movements count. PURCHASE_COST, draft invoices and transfers do not.
+        $rows = $query("SELECT d.id,d.number,d.partner,d.doc_date,d.payload
+            FROM documents d WHERE d.company_id=? AND d.kind='PURCHASE' AND d.total>0
+              AND (UPPER(d.partner) LIKE '%TADEX%' OR UPPER(d.partner) LIKE '%SHENGFENG%')
+              AND EXISTS (SELECT 1 FROM inventory i WHERE i.company_id=d.company_id
+                          AND i.document_id=d.id AND i.quantity>0)", [$companyId]);
+        $receipts = [];
+        $today = (new DateTimeImmutable('now', new DateTimeZone('Europe/Sarajevo')))->format('Y-m-d');
+        while ($row = $rows->fetch()) {
+            $p = json_decode($row['payload'], true, 512, JSON_THROW_ON_ERROR);
+            $details = $p['details'] ?? [];
+            // Nalto can keep mode TEST on operationally confirmed purchases.
+            if (preg_match('/^(TEST|DRAFT|STORNO)\b/i', trim($row['number'])) ||
+                (strtoupper($p['mode'] ?? '') === 'TEST' && empty($details['operational_confirmation']['created'])) ||
+                !empty($p['cancelled']) || !empty($p['reversed']) ||
+                preg_match('/REVIEW|CANCEL|STORNO|VOID|DRAFT/i', $details['accounting_status'] ?? '')) continue;
+            $tadex = (bool)preg_match('/\bTADEX\b/i', $row['partner']);
+            $shengfeng = (bool)preg_match('/\bSHENGFENG\b/i', $row['partner']);
+            $reference = trim((string)($p['reference'] ?? ''));
+            $date = ($details['purchase_header']['delivery_date'] ?? '') ?: $row['doc_date'];
+            $currency = strtoupper(trim($details['currency'] ?? ''));
+            if ($tadex === $shengfeng || $reference === '' || $date > $today || $row['doc_date'] > $today ||
+                !in_array($currency, ['USD','EUR','BAM'], true)) continue;
+            $receipts[] = ['id'=>(string)$row['id'], 'number'=>$row['number'], 'date'=>$date,
+                'supplier'=>$tadex ? 'TADEX' : 'SHENGFENG', 'invoice'=>$reference, 'currency'=>$currency];
+        }
+        $db->commit();
+        echo json_encode(['companyId'=>$company['id'], 'receipts'=>$receipts], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
     $range = $query('SELECT MIN(statement_date) AS first_date,MAX(statement_date) AS last_date FROM finance_statements WHERE company_id=?', [$companyId])->fetch();
     $rows = $query("SELECT t.id,t.transaction_date,t.partner,t.reference,t.amount,a.name AS account_name,a.currency,
         s.number AS statement_number,s.file_id,m.category

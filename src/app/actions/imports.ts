@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { isAuthenticated } from "@/lib/auth";
 import { allocateImportPayment, classifyImportPayment, getImportsOverview, removeImportAllocation, removeImportContainer, saveImportContainer, saveImportInvoice, removeImportInvoice, importInvoiceInput } from "@/lib/import-payments";
-import { syncImportPayments } from "@/lib/import-payments-sync";
+import { syncImportPayments, syncImportReceipts } from "@/lib/import-payments-sync";
 import { z } from "zod";
 
 const commandSchema = z.discriminatedUnion("action", [
@@ -25,8 +25,10 @@ export async function updateImportsAction(input: ImportCommand) {
   const command = parsed.data;
   try {
     let message = "Sačuvano.";
+    let receiptError: boolean | undefined;
     switch (command.action) {
       case "sync": {
+        receiptError = !await syncImportReceipts(true);
         const result = await syncImportPayments(true);
         message = result.skipped ? "Osvježavanje je već pokrenuto ili je završeno u posljednjoj minuti." : `Preuzeto ${result.count} zapisa iz Nalta.`;
         break;
@@ -36,11 +38,15 @@ export async function updateImportsAction(input: ImportCommand) {
       case "classify": classifyImportPayment(command.id, command.supplier); break;
       case "allocate": allocateImportPayment(command); break;
       case "removeAllocation": removeImportAllocation(command.id); break;
-      case "saveInvoice": saveImportInvoice(command); message = "Faktura je potvrđena."; break;
+      case "saveInvoice":
+        saveImportInvoice(command);
+        receiptError = !await syncImportReceipts(true);
+        message = "Faktura je potvrđena.";
+        break;
       case "removeInvoice": removeImportInvoice(command.containerId); break;
     }
     revalidatePath("/imports");
-    return { ok: true as const, data: getImportsOverview(), message };
+    return { ok: true as const, data: getImportsOverview(), message, receiptError };
   } catch (error) {
     const expected = error instanceof Error && !('code' in error) && !(error instanceof z.ZodError);
     return { ok: false as const, error: expected ? error.message : "Promjena nije sačuvana. Provjerite podatke i pokušajte ponovo." };

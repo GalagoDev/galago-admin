@@ -13,7 +13,7 @@ export function Suppliers({data,open,payments}:Props & {payments:(key:ImportSupp
   return <section className="divide-y divide-white/10" aria-label="Dobavljači">{suppliers.map(key=>{
     const records = data.payments.filter(p=>p.available && !p.ignored && p.supplier===key);
     const invoices = data.invoices.filter(i=>i.supplier===key);
-    const containers = data.containers.filter(c=>c.supplier===key || invoices.some(i=>i.containerId===c.id));
+    const containers = data.containers.filter(c=>c.status!=="received" && (c.supplier===key || invoices.some(i=>i.containerId===c.id)));
     const currenciesUsed=currencies.filter(currency=>invoices.some(i=>i.currency===currency)||records.some(p=>p.kind==="payment" && p.currency===currency));
     const advances = new Map<string,{currency:ImportCurrency;amount:number;count:number;ref:string}>();
     for (const p of records) {
@@ -53,6 +53,7 @@ export function Suppliers({data,open,payments}:Props & {payments:(key:ImportSupp
       </div>
       <div className="mt-1 flex flex-wrap gap-x-5">{containers.map(c=><button key={c.id} className="flex min-h-10 items-center gap-2 text-sm text-sky-200 hover:underline" onClick={()=>open(c.id)}><Package size={14}/>{c.name}</button>)}</div>
       {invoices.map(i=>{
+        if (!containers.some(c=>c.id===i.containerId)) return null;
         const conflicts=allocationConflicts(i,data);
         const different=i.printedTotal && i.printedTotal!==i.totalMinor;
         if(!different && !conflicts.length) return null;

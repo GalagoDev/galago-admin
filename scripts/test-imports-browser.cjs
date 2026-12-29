@@ -20,6 +20,7 @@ for (const scenario of [
   {name:"08 Namjestaj - placeno",status:"in_transit",total:"20793.53",paid:"20793.53"},
   {name:"07 Stolice - preplata",status:"in_transit",total:"20261",paid:"20561.15"},
   {name:"06 Kontejner bez fakture sa duzim nazivom za provjeru mobilnog prikaza",status:"received"},
+  {name:"05 Zaprimljen preko Nalta",status:"in_transit",total:"650",paid:"125"},
 ]) {
   lib.saveImportContainer({name:scenario.name,notes:"Synthetic layout fixture",status:scenario.status});
   const container=lib.getImportsOverview().containers.find(c=>c.name===scenario.name);
@@ -29,6 +30,7 @@ for (const scenario of [
     lib.allocateImportPayment({containerId:container.id,paymentId:"known",amount:scenario.paid,requestId:randomUUID()});
   }
 }
+assert.equal(lib.applyImportReceipts({companyId:"synthetic",receipts:[{id:"receipt",number:"Kalkulacija 2026-000005",date:"2026-12-15",supplier:"TADEX",currency:"USD",invoice:"TEST-05"}]},"synthetic"),1);
 let server, browser, page;
 async function main() {
   const listener = net.createServer(); listener.listen(0,"127.0.0.1"); await once(listener,"listening"); const port=listener.address().port; await new Promise(r=>listener.close(r));
@@ -45,6 +47,7 @@ async function main() {
   page=await context.newPage(); const errors=[]; page.on("pageerror",e=>errors.push(e.message));
   await page.setViewportSize({width:1440,height:1000}); await page.goto(base+"/imports");
   await page.getByRole("heading",{name:"Uvozi",exact:true}).waitFor();
+  assert.equal(await page.getByText("05 Zaprimljen preko Nalta").count(),0);
   const nav=page.getByRole("navigation",{name:"Glavna navigacija"});
   assert.equal(await nav.getByRole("link").count(),7);
   const view=async name=>page.getByRole("navigation",{name:"Prikaz uvoza"}).getByRole("button",{name,exact:true}).click();
@@ -98,11 +101,19 @@ async function main() {
   assert.equal(await overpaid.getByRole("progressbar").getAttribute("aria-valuetext"),"101,5%");
   assert.equal(await overpaid.getByRole("progressbar").locator("div").evaluate(el=>el.classList.contains("bg-amber-400")),true);
   const missing=page.locator("summary").filter({hasText:"06 Kontejner bez fakture"});
-  await missing.getByText("Faktura nije dodana",{exact:true}).waitFor();
-  assert.equal(await missing.getByRole("progressbar").count(),0);
+  assert.equal(await missing.count(),0);
+  const received=page.locator("summary").filter({hasText:"05 Zaprimljen preko Nalta"});
+  assert.equal(await received.count(),0);
   const pdfLink=await page.getByRole("link",{name:"Otvori PDF",exact:true}).getAttribute("href");
   assert.equal((await context.request.get(base+pdfLink)).headers()["content-type"],"application/pdf");
   await partial.click();
+  await page.getByRole("button",{name:/Arhiva 2/}).click();
+  await missing.getByText("Faktura nije dodana",{exact:true}).waitFor();
+  assert.equal(await missing.getByRole("progressbar").count(),0);
+  await received.getByText(/Kalkulacija 2026-000005 · 15.12.2026/).waitFor();
+  assert.equal(await received.locator("dd").last().innerText(),"525,00 USD");
+  assert.equal(await paid.count(),0);
+  await page.getByRole("button",{name:/Aktivni 3/}).click();
   fs.mkdirSync(path.join(root,"../outputs/imports-v2"),{recursive:true});
   for(const width of [1440,1024,768,390,320]){
     await page.setViewportSize({width,height:1000});

@@ -71,6 +71,10 @@ function db() {
         id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT
       );
       CREATE TABLE IF NOT EXISTS import_manual_payments (payment_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS import_container_receipts (
+        container_id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE,
+        purchase_id TEXT NOT NULL UNIQUE, number TEXT NOT NULL, delivery_date TEXT NOT NULL
+      );
     `);
     initialized = true;
   }
@@ -91,6 +95,50 @@ function autoAllocate() {
 
 function audit(action: string, detail: unknown) {
   db().prepare("INSERT INTO import_audit(action,detail_json) VALUES(?,?)").run(action, JSON.stringify(detail));
+}
+
+const receiptSource = z.object({
+  companyId: z.string().min(1).max(64),
+  receipts: z.array(z.object({
+    id: z.string().min(1).max(191), number: z.string().trim().min(1).max(191), date: z.iso.date(),
+    supplier: z.enum(["TADEX", "SHENGFENG"]), invoice: z.string().trim().min(1).max(191),
+    currency: z.enum(["USD", "EUR", "BAM"]),
+  })).max(20_000),
+});
+
+export function applyImportReceipts(input: unknown, expectedCompanyId: string) {
+  const source = receiptSource.parse(input);
+  const database = db();
+  return database.transaction(() => {
+    const data = getImportsOverview();
+    if (source.companyId !== expectedCompanyId || (data.companyId && source.companyId !== data.companyId)) {
+      throw new Error("Nalto firma ne odgovara konfiguraciji.");
+    }
+    const key = (supplier: string, currency: string, ref: string) =>
+      JSON.stringify([supplier, currency, invoiceKey(ref)]);
+    const counts = new Map<string, number>();
+    for (const r of source.receipts) {
+      const k = key(r.supplier, r.currency, r.invoice);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    let received = 0;
+    for (const r of source.receipts) {
+      const k = key(r.supplier, r.currency, r.invoice);
+      if (counts.get(k) !== 1) continue;
+      const invoices = data.invoices.filter(i => key(i.supplier, i.currency, i.number) === k);
+      if (invoices.length !== 1) continue;
+      const id = invoices[0].containerId;
+      // A recorded receipt is not reapplied if staff subsequently reopen this container.
+      const inserted = database.prepare(`INSERT INTO import_container_receipts(container_id,purchase_id,number,delivery_date)
+        VALUES(?,?,?,?) ON CONFLICT DO NOTHING`).run(id, r.id, r.number, r.date);
+      if (!inserted.changes) continue;
+      database.prepare("UPDATE import_containers SET status='received' WHERE id=?").run(id);
+      database.prepare("UPDATE import_container_info SET production=0 WHERE id=?").run(id);
+      audit("nalto_received", {containerId:id, ...r});
+      received++;
+    }
+    return received;
+  }).immediate();
 }
 
 export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
@@ -131,7 +179,11 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
 
 export function getImportsOverview(): ImportsOverview {
   const database = db();
-  const containers = database.prepare("SELECT c.id,c.name,c.notes,CASE WHEN d.production=1 THEN 'production' ELSE c.status END AS status,d.supplier FROM import_containers c LEFT JOIN import_container_info d ON c.id=d.id ORDER BY c.created_at DESC,c.id").all() as ImportContainer[];
+  const containers = database.prepare(`SELECT c.id,c.name,c.notes,CASE WHEN d.production=1 THEN 'production' ELSE c.status END AS status,
+    d.supplier, r.number AS receiptNumber, r.delivery_date AS receiptDate
+    FROM import_containers c LEFT JOIN import_container_info d ON c.id=d.id
+    LEFT JOIN import_container_receipts r ON r.container_id=c.id AND c.status='received'
+    ORDER BY c.created_at DESC,c.id`).all() as ImportContainer[];
   const allocations = (database.prepare("SELECT id,payment_id AS paymentId,container_id AS containerId,amount_minor AS amountMinor,request_id LIKE 'auto:%' AS automatic FROM import_allocations ORDER BY created_at,id").all() as Array<Omit<ImportAllocation,"automatic">&{automatic:number}>).map(a=>({...a,automatic:!!a.automatic}));
   const amounts = new Map<string, number>();
   for (const a of allocations) amounts.set(a.paymentId, (amounts.get(a.paymentId) || 0) + a.amountMinor);
@@ -236,6 +288,10 @@ export function saveImportInvoice(input: unknown) {
       db().prepare("UPDATE import_invoice_files SET container_id=?,data_json=? WHERE id=?").run(value.containerId,JSON.stringify(file),file.fileId);
     }
     const previous = data.invoices.find(i=>i.containerId===value.containerId);
+    if (previous && (previous.supplier !== value.supplier || previous.currency !== value.currency ||
+      invoiceKey(previous.number) !== invoiceKey(value.number))) {
+      db().prepare("DELETE FROM import_container_receipts WHERE container_id=?").run(value.containerId);
+    }
     if (value.items?.some(r=>Math.abs(r.quantity*r.unitMinor-r.valueMinor)>r.quantity*.51+1)) throw new Error("Provjerite količinu, cijenu i iznos stavke.");
     if (value.number && data.invoices.some(i=>i.containerId!==value.containerId && i.supplier===value.supplier && invoiceKey(i.number)===invoiceKey(value.number))) throw new Error("Faktura ovog dobavljača je već povezana.");
     const assigned = data.allocations.filter(a=>a.containerId===value.containerId);
@@ -256,6 +312,7 @@ export function saveImportInvoice(input: unknown) {
 export function removeImportInvoice(containerId: string) {
   z.string().uuid().parse(containerId);
   db().transaction(() => {
+    db().prepare("DELETE FROM import_container_receipts WHERE container_id=?").run(containerId);
     db().prepare("DELETE FROM import_container_invoices WHERE container_id=?").run(containerId);
     audit("invoice_unlinked", { containerId });
   }).immediate();
