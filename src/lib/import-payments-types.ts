@@ -16,13 +16,18 @@ export type SourcePayment = {
   account: string;
   fileId: string | null;
   excluded?: boolean;
+  reversed?: boolean;
+  bamMinor?: number;
 };
 export type ImportContainer = {
   id: string;
   name: string;
   notes: string;
-  status: "planned" | "in_transit" | "received";
+  status: "planned" | "production" | "in_transit" | "received";
+  supplier?: ImportSupplier | null;
 };
+export type ImportItem = { name: string; quantity: number; unitMinor: number; valueMinor: number };
+export type ImportCosts = { freight: number; customs: number; forwarding: number; other: number; rate: number };
 export type ImportInvoice = {
   containerId: string;
   fileId: string;
@@ -32,6 +37,11 @@ export type ImportInvoice = {
   currency: ImportCurrency;
   supplier: ImportSupplier;
   warning: string;
+  items?: ImportItem[];
+  costs?: ImportCosts;
+  containerNumber?: string;
+  printedTotal?: number | null;
+  goodsMinor?: number;
 };
 export type ImportInvoiceDraft = Omit<ImportInvoice, "totalMinor" | "currency" | "supplier"> & {
   totalMinor: number | null;
@@ -40,6 +50,7 @@ export type ImportInvoiceDraft = Omit<ImportInvoice, "totalMinor" | "currency" |
 };
 export type ImportAllocation = {
   id: string;
+  automatic?: boolean;
   paymentId: string;
   containerId: string;
   amountMinor: number;

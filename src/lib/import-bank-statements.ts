@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ensureStorage } from "@/lib/storage";
 import { sourceSnapshotSchema, getImportBankDocument, saveImportBankDocument } from "@/lib/import-payments";
 import { parseImportBankLines, type ImportBankRow } from "@/lib/import-bank-parser";
-import { runImportProcess } from "@/lib/import-process";
+import { pdfProcessEnv, runImportProcess } from "@/lib/import-process";
 
 const documentsSchema = z.object({ documents: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/),
   sha256: z.string().regex(/^[a-f0-9]{64}$/i), content: z.string().max(14 * 1024 * 1024).nullable() })).default([]) });
@@ -36,7 +36,7 @@ export async function enrichImportBankPayments(input: unknown) {
         const timeout = deadline - Date.now();
         if (timeout <= 0) throw new Error("Obrada izvoda će se nastaviti pri sljedećem osvježavanju.");
         const stdout = await runImportProcess(process.execPath, ["--max-old-space-size=192", path.join(process.cwd(), "scripts", "read-import-invoice.mjs"), "--batch", ...files],
-          { timeout, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, NODE_OPTIONS: "" } });
+          { timeout, maxBuffer: 8 * 1024 * 1024, env: pdfProcessEnv() });
         const texts = z.array(z.array(z.string())).length(batch.length).parse(JSON.parse(stdout));
         for (let i = 0; i < batch.length; i++) {
           const rows = parseImportBankLines(texts[i]);
@@ -47,13 +47,17 @@ export async function enrichImportBankPayments(input: unknown) {
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   }
   snapshot.payments = snapshot.payments.map(payment => {
-    if (payment.supplier || payment.kind !== "payment" || !payment.fileId) return payment;
+    if (payment.kind !== "payment" || !payment.fileId) return payment;
     const matches = (parsed.get(payment.fileId) || []).filter(row => row.reference === payment.reference.trim()
       && row.currency === payment.currency && row.debitMinor === payment.amountMinor && row.date === payment.date && payment.account.includes(row.account) && row.account.length === 8);
-    if (matches.length !== 1 || !matches[0].supplier) return payment;
+    if (matches.length !== 1) return payment;
     const row = matches[0];
     const supplier = row.supplier === "TADEX" || row.supplier === "SHENGFENG" ? row.supplier : null;
-    return { ...payment, supplier, excluded: !supplier, reference: `${row.reference} · ${row.description}`.slice(0, 1000) };
+    // Intesa shows STORNO as a negative debit with the original bank order ID.
+    const reversed = parsed.get(payment.fileId)?.some(r => r.account === row.account && r.currency === row.currency &&
+      r.reference === row.reference && r.debitMinor === -row.debitMinor && /\bSTORNO\b/i.test(r.description));
+    return { ...payment, supplier: supplier ?? payment.supplier, reversed, bamMinor: row.bamMinor > 0 ? row.bamMinor : undefined,
+      excluded: !!row.supplier && !supplier, reference: `${row.reference} · ${row.description}`.slice(0, 1000) };
   });
   return snapshot;
 }

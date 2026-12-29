@@ -54,7 +54,7 @@ try {
             'currency' => $row['currency'], 'kind' => $fee ? 'fee' : 'payment', 'supplier' => $supplier,
             'statement' => $row['statement_number'], 'account' => $row['account_name'], 'fileId' => $row['file_id'],
         ];
-        if (!$supplier && !$fee && $row['file_id']) $documentIds[$row['file_id']] = true;
+        if (!$fee && $row['file_id'] && (!$supplier || preg_match('/53201[23]00$/', $row['account_name']))) $documentIds[$row['file_id']] = true;
     }
     $documents = [];
     $known = json_decode(getenv('NALTO_KNOWN_DOCUMENTS') ?: '{}', true, 512, JSON_THROW_ON_ERROR);

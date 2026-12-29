@@ -150,7 +150,46 @@ async function main() {
   const original=await download.GET(new Request("https://test.local"),{params:Promise.resolve({id:draft.fileId})});
   assert.equal(original.status,200); assert.equal(original.headers.get("cache-control"),"private, no-store");
   await assert.rejects(()=>uploadImportInvoice(containers[1].id,new File(["not a PDF"],"bad.pdf")),/ispravan PDF/);
-  console.log("Imports passed: auth, exact minor units, source scope, duplicate sync, supplier confirmation, split allocations, over-allocation, replay, changed/missing sources, preservation and audit.");
+  const {bankInvoiceNumber,supplierLedger,landedCosts}=require("../src/lib/import-ledger.ts");
+  assert.equal(bankInvoiceNumber("123456789 · PART OF INVOICE NO:20260901-SHENGFENG E-TEN"),"20260901");
+  assert.equal(bankInvoiceNumber("INVOICE NO.: 202602-GLG -HK TADEX"),"202602-GLG");
+  assert.equal(bankInvoiceNumber("INVOICE NO.202602-GLG Partial payment-HK TADEX"),"202602-GLG");
+  for(const ref of ["12345678","INVOICE NO:20260901 AND 20260101","INVOICE NO:20260901, INVOICE NO:20261231"]) assert.equal(bankInvoiceNumber(ref),"");
+  const items=parseImportInvoiceLines(["INVOICE NO.: 202602-GLG","1 60 x 150 x 30 - white 80 ¥71.00 $10.84 $867.18","2 Table 2 $16.00 $32.00","Goods Total $899.18","TOTAL USD 1000.00"]);
+  assert.equal(items.items[0].quantity,80);assert.equal(items.items[0].valueMinor,86718);assert.equal(items.goodsMinor,89918);
+  const cancelPdf=await PDFDocument.create(),cancelPage=cancelPdf.addPage();
+  ["Konto 53201300","Valuta 840 USD Broj izvoda: 28",
+    "25.12.2026 25.12.2026 INVOICE NO.202602-GLG 123456789 6,076.68 0.00 11,112.63 0.00",
+    "Partial payment-HK TADEX TRADE CO., LIMITED",
+    "25.12.2026 25.12.2026 STORNO NALOGA:1946985 123456789 -6,076.68 0.00 -11,112.63 0.00"].forEach((text,index)=>cancelPage.drawText(text,{x:5,y:700-index*25,size:8}));
+  const cancelled = await enrichImportBankPayments({...source,payments:[payment("reversal",{date:"2026-12-25",reference:"123456789",account:"devizni 53201300",amountMinor:607668,fileId:"cancel"})],
+    documents:[{id:"cancel",sha256:"f".repeat(64),content:Buffer.from(await cancelPdf.save()).toString("base64")}]});
+  assert.equal(cancelled.payments[0].reversed,true);assert.equal(cancelled.payments[0].bamMinor,1111263);
+  const transfer=(id,n,bam)=>payment(id,{supplier:"TADEX",amountMinor:n,bamMinor:bam,reference:"INVOICE NO:202602-GLG Partial payment-HK TADEX"});
+  const beforeInvoice={...input,payments:[transfer("first",40000,70000),...cancelled.payments,transfer("diff",40000,70000)]};
+  beforeInvoice.payments[2].reference="INVOICE NO.202603-GLG";
+  lib.applyImportSnapshot(beforeInvoice,"company-a");
+  const fileId=randomUUID();
+  lib.addImportInvoiceFile({containerId:"new",fileId,filename:"later.pdf",...items,supplier:"TADEX"});
+  const newInvoice={containerId:"new",fileId,name:"Test auto",supplier:"TADEX",currency:"USD",number:"202602-GLG",amount:"1000",costs:{freight:5000,customs:0,forwarding:0,other:0,rate:0}};
+  lib.saveImportInvoice(newInvoice);
+  const posted=lib.getImportsOverview();
+  assert.equal(posted.allocations.length,1);
+  assert.equal(posted.allocations[0].paymentId,"first");
+  const newContainer=posted.containers.find(c=>c.name==="Test auto");
+  lib.saveImportContainer({...newContainer,status:"production"});
+  assert.equal(lib.getImportsOverview().containers.find(c=>c.id===newContainer.id).status,"production");
+  const afterInvoice={...beforeInvoice,payments:[...beforeInvoice.payments,transfer("last",60000,105000)]};
+  for(let n=0;n<2;n++)lib.applyImportSnapshot(afterInvoice,"company-a");
+  const fresh=lib.getImportsOverview();
+  assert.equal(fresh.allocations.length,2);
+  assert.deepEqual(supplierLedger(fresh,"TADEX","USD"),{invoiced:100000,paid:140000,advances:40000,remaining:0,overpaid:0});
+  const landed=landedCosts(fresh.invoices[0],fresh);
+  assert.equal(landed.total,180000);assert.equal(landed.shares.reduce((a,b)=>a+b,0),180000);
+  lib.removeImportAllocation(posted.allocations[0].id);
+  lib.applyImportSnapshot(afterInvoice,"company-a");assert.equal(lib.getImportsOverview().allocations.length,1);
+  assert.throws(()=>lib.allocateImportPayment({containerId:newContainer.id,paymentId:"reversal",requestId:randomUUID(),amount:"1"}));
+  console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis and manual undo.");
   database.close();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

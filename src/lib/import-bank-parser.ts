@@ -1,8 +1,8 @@
-export const importBankParserVersion = "intesa-v1";
+export const importBankParserVersion = "intesa-v2";
 
 export type ImportBankRow = {
   account: string; currency: string; reference: string; date: string;
-  debitMinor: number; description: string; supplier: "TADEX" | "SHENGFENG" | "GARMA" | "OTHER" | null;
+  debitMinor: number; bamMinor: number; description: string; supplier: "TADEX" | "SHENGFENG" | "GARMA" | "OTHER" | null;
 };
 
 export function parseImportBankLines(lines: string[]): ImportBankRow[] {
@@ -11,7 +11,7 @@ export function parseImportBankLines(lines: string[]): ImportBankRow[] {
   const flush = () => {
     if (!current) return;
     const text = current.description.toUpperCase();
-    const matches = [ /\bTADEX\b/.test(text) ? "TADEX" : null, /\bSHENGFENG\b|\bSHENGFEN\b/.test(text) ? "SHENGFENG" : null, /\bGARMA\b/.test(text) ? "GARMA" : null, /\bPETRA\s+DIZAJN\b/.test(text) ? "OTHER" : null ].filter(Boolean);
+    const matches = [ /\bTADEX\b/.test(text) ? "TADEX" : null, /\bSHENGFENG?\b/.test(text) ? "SHENGFENG" : null, /\bGARMA\b/.test(text) ? "GARMA" : null, /\b(?:PETRA\s+DIZAJN|HUIDA IMPORT|LANGFANG BOLEN)\b/.test(text) ? "OTHER" : null ].filter(Boolean);
     current.supplier = matches.length === 1 ? matches[0] as ImportBankRow["supplier"] : null;
     rows.push(current); current = null;
   };
@@ -21,12 +21,12 @@ export function parseImportBankLines(lines: string[]): ImportBankRow[] {
     if (konto) { flush(); account = konto[1]; currency = ""; continue; }
     const valuta = line.match(/^Valuta\s+\d+\s+(USD|EUR|BAM)\b/i);
     if (valuta) { flush(); currency = valuta[1].toUpperCase(); continue; }
-    const row = line.match(/^(\d{2}\.\d{2}\.\d{4})\s+\d{2}\.\d{2}\.\d{4}\s+(.*?)\s+(\d{6,20})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})$/);
+    const row = line.match(/^(\d{2}\.\d{2}\.\d{4})\s+\d{2}\.\d{2}\.\d{4}\s+(.*?)\s+(\d{6,20})\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})$/);
     if (row) {
       flush();
-      const amount = row[4].replaceAll(",", "").split(".");
+      const minor = (n: string) => Number(n.replace(/[,.]/g, ""));
       current = { account, currency, date: row[1].split(".").reverse().join("-"), reference: row[3],
-        debitMinor: Number(amount[0]) * 100 + Number(amount[1]), description: row[2], supplier: null };
+        debitMinor: minor(row[4]), bamMinor: minor(row[6]), description: row[2], supplier: null };
       continue;
     }
     if (/^(?:PROMET NA DAN|UKUPAN PROMET|NOVO STANJE|STARO STANJE|INTESA|Iznosi navedeni|Ovaj dokument|ZA PERIOD|Dat\. obrade|\d{2}\.\d{2}\.\d{4}\s+IZVOD)/i.test(line)) { flush(); continue; }

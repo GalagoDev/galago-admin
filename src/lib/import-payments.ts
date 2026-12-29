@@ -6,6 +6,7 @@ import { getImportPaymentsConfig } from "@/lib/import-payments-config";
 import type { ImportAllocation, ImportContainer, ImportInvoice, ImportInvoiceDraft, ImportPayment, ImportsOverview, SourcePayment } from "@/lib/import-payments-types";
 import { parseImportMoney } from "@/lib/import-payments-types";
 import { importBankParserVersion, type ImportBankRow } from "@/lib/import-bank-parser";
+import { automaticLinks, invoiceKey } from "@/lib/import-ledger";
 
 export const sourceSnapshotSchema = z.object({
   companyId: z.string().min(1).max(64),
@@ -18,7 +19,7 @@ export const sourceSnapshotSchema = z.object({
     amountMinor: z.number().int().positive().max(1_000_000_000_000), currency: z.enum(["BAM", "EUR", "USD"]),
     kind: z.enum(["payment", "fee"]), supplier: z.enum(["TADEX", "SHENGFENG"]).nullable(),
     statement: z.string().max(100), account: z.string().max(191), fileId: z.string().max(64).nullable(),
-    excluded: z.boolean().optional(),
+    excluded: z.boolean().optional(), reversed: z.boolean().optional(), bamMinor: z.number().int().positive().optional(),
   })).max(20_000),
 });
 
@@ -66,10 +67,26 @@ function db() {
       CREATE TABLE IF NOT EXISTS import_bank_documents (
         id TEXT PRIMARY KEY, hash TEXT NOT NULL, rows_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS import_container_info (
+        id TEXT PRIMARY KEY REFERENCES import_containers(id) ON DELETE CASCADE, production INTEGER NOT NULL, supplier TEXT
+      );
+      CREATE TABLE IF NOT EXISTS import_manual_payments (payment_id TEXT PRIMARY KEY);
     `);
     initialized = true;
   }
   return database;
+}
+
+function autoAllocate() {
+  const data = getImportsOverview();
+  const manual = new Set((db().prepare("SELECT payment_id FROM import_manual_payments").all() as { payment_id:string }[]).map(p=>p.payment_id));
+  const post = db().prepare("INSERT INTO import_allocations(id,payment_id,container_id,amount_minor,request_id) VALUES(?,?,?,?,?)");
+  for (const link of automaticLinks(data)) {
+    if (manual.has(link.paymentId)) continue;
+    const id = randomUUID();
+    post.run(id, link.paymentId, link.containerId, link.amountMinor, "auto:"+id);
+    audit("auto_allocated", { ...link, id });
+  }
 }
 
 function audit(action: string, detail: unknown) {
@@ -84,6 +101,14 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
   database.transaction(() => {
     const state = database.prepare("SELECT company_id FROM import_sync WHERE id=1").get() as { company_id: string | null };
     if (state.company_id && state.company_id !== snapshot.companyId) throw new Error("Nije dozvoljeno miješanje uplata različitih firmi.");
+    const seen = new Set<string>();
+    for (const p of snapshot.payments) {
+      const order = p.reference.split(" · ")[0].trim();
+      if (p.kind !== "payment" || !/^\d{6,20}$/.test(order)) continue;
+      const key = JSON.stringify([p.account,p.currency,p.date,order]);
+      if (seen.has(key)) throw new Error("Ponovljeni nalog u izvodima.");
+      seen.add(key);
+    }
     database.prepare("UPDATE import_payments SET available=0").run();
     for (const payment of snapshot.payments) {
       const previous = database.prepare("SELECT data_json,supplier_override FROM import_payments WHERE id=?").get(payment.id) as { data_json: string; supplier_override: string | null } | undefined;
@@ -98,6 +123,7 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
     }
     database.prepare(`UPDATE import_sync SET company_id=?,last_success_at=?,source_from=?,source_through=?,last_error=NULL,lease_until=0 WHERE id=1`)
       .run(snapshot.companyId, new Date().toISOString(), snapshot.sourceFrom, snapshot.sourceThrough);
+    autoAllocate();
     audit("sync", { payments: snapshot.payments.length });
   }).immediate();
   return snapshot.payments.length;
@@ -105,8 +131,8 @@ export function applyImportSnapshot(input: unknown, expectedCompanyId: string) {
 
 export function getImportsOverview(): ImportsOverview {
   const database = db();
-  const containers = database.prepare("SELECT id,name,notes,status FROM import_containers ORDER BY created_at DESC,id").all() as ImportContainer[];
-  const allocations = database.prepare("SELECT id,payment_id AS paymentId,container_id AS containerId,amount_minor AS amountMinor FROM import_allocations ORDER BY created_at,id").all() as ImportAllocation[];
+  const containers = database.prepare("SELECT c.id,c.name,c.notes,CASE WHEN d.production=1 THEN 'production' ELSE c.status END AS status,d.supplier FROM import_containers c LEFT JOIN import_container_info d ON c.id=d.id ORDER BY c.created_at DESC,c.id").all() as ImportContainer[];
+  const allocations = (database.prepare("SELECT id,payment_id AS paymentId,container_id AS containerId,amount_minor AS amountMinor,request_id LIKE 'auto:%' AS automatic FROM import_allocations ORDER BY created_at,id").all() as Array<Omit<ImportAllocation,"automatic">&{automatic:number}>).map(a=>({...a,automatic:!!a.automatic}));
   const amounts = new Map<string, number>();
   for (const a of allocations) amounts.set(a.paymentId, (amounts.get(a.paymentId) || 0) + a.amountMinor);
   const payments = (database.prepare("SELECT * FROM import_payments").all() as Array<{ id: string; data_json: string; supplier_override: string | null; available: number }>).map((row): ImportPayment => {
@@ -114,7 +140,7 @@ export function getImportsOverview(): ImportsOverview {
     const override = row.supplier_override;
     return { ...source, sourceSupplier: source.supplier,
       supplier: override === "TADEX" || override === "SHENGFENG" ? override : source.supplier,
-      ignored: override === "OTHER", available: Boolean(row.available), allocatedMinor: amounts.get(row.id) || 0 };
+      ignored: override === "OTHER" || !!source.reversed, available: Boolean(row.available), allocatedMinor: amounts.get(row.id) || 0 };
   }).filter(p => !p.excluded).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const state = database.prepare("SELECT * FROM import_sync WHERE id=1").get() as {
     company_id: string | null; last_success_at: string | null; source_from: string | null; source_through: string | null; last_error: string | null;
@@ -142,14 +168,18 @@ export function saveImportBankDocument(id: string, hash: string, rows: ImportBan
 
 export function saveImportContainer(input: unknown) {
   const value = z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(80),
-    notes: z.string().trim().max(1000), status: z.enum(["planned", "in_transit", "received"]) }).parse(input);
+    notes: z.string().trim().max(1000), supplier: z.enum(["TADEX","SHENGFENG"]).nullish(), status: z.enum(["planned", "production", "in_transit", "received"]) }).parse(input);
+  const status = value.status === "production" ? "planned" : value.status;
   const id = value.id || randomUUID();
   const database = db();
   database.transaction(() => {
     if (database.prepare("SELECT id FROM import_containers WHERE name=? COLLATE NOCASE AND id<>?").get(value.name, id)) throw new Error("Kontejner s tom oznakom već postoji.");
     if (value.id) {
-      if (!database.prepare("UPDATE import_containers SET name=?,notes=?,status=? WHERE id=?").run(value.name, value.notes, value.status, id).changes) throw new Error("Kontejner nije pronađen.");
-    } else database.prepare("INSERT INTO import_containers(id,name,notes,status) VALUES(?,?,?,?)").run(id, value.name, value.notes, value.status);
+      if (!database.prepare("UPDATE import_containers SET name=?,notes=?,status=? WHERE id=?").run(value.name, value.notes, status, id).changes) throw new Error("Kontejner nije pronađen.");
+      const data = getImportsOverview();
+      if (value.supplier && (data.invoices.some(i=>i.containerId===id && i.supplier!==value.supplier) || data.allocations.some(a=>a.containerId===id && data.payments.find(p=>p.id===a.paymentId)?.supplier!==value.supplier))) throw new Error("Dobavljač se razlikuje od fakture ili uplata.");
+    } else database.prepare("INSERT INTO import_containers(id,name,notes,status) VALUES(?,?,?,?)").run(id, value.name, value.notes, status);
+    database.prepare("INSERT OR REPLACE INTO import_container_info(id,production,supplier) VALUES(?,?,?)").run(id, Number(value.status === "production"), value.supplier || null);
     audit("container_saved", { ...value, id });
   }).immediate();
 }
@@ -166,7 +196,7 @@ export function removeImportContainer(id: string) {
 
 export function addImportInvoiceFile(draft: ImportInvoiceDraft) {
   db().transaction(() => {
-    if (!db().prepare("SELECT id FROM import_containers WHERE id=?").get(draft.containerId)) throw new Error("Kontejner nije pronađen.");
+    if (draft.containerId !== "new" && !db().prepare("SELECT id FROM import_containers WHERE id=?").get(draft.containerId)) throw new Error("Kontejner nije pronađen.");
     db().prepare("INSERT INTO import_invoice_files(id,container_id,data_json) VALUES(?,?,?)").run(draft.fileId, draft.containerId, JSON.stringify(draft));
     audit("invoice_uploaded", { fileId: draft.fileId, containerId: draft.containerId });
   }).immediate();
@@ -178,19 +208,45 @@ export function getImportInvoiceFile(id: string): ImportInvoiceDraft | null {
   return row ? JSON.parse(row.data_json) as ImportInvoiceDraft : null;
 }
 
+const cost = z.number().int().min(0).max(1_000_000_000);
+export const importInvoiceInput = z.object({
+  containerId: z.union([z.string().uuid(),z.literal("new")]), name: z.string().trim().max(80).optional(), fileId: z.string().uuid(),
+  number: z.string().trim().max(100), amount: z.string().max(30), currency: z.enum(["USD", "EUR", "BAM"]), supplier: z.enum(["TADEX", "SHENGFENG"]),
+  costs: z.object({freight:cost, customs:cost, forwarding:cost, other:cost, rate:z.number().min(0).max(100)}).optional(),
+  items: z.array(z.object({name:z.string().trim().min(1).max(140),quantity:z.number().int().positive().max(1000000),
+    unitMinor:cost.positive(),valueMinor:cost.positive()})).max(250).optional()
+});
+
 export function saveImportInvoice(input: unknown) {
-  const value = z.object({ containerId: z.string().uuid(), fileId: z.string().uuid(), number: z.string().trim().max(100),
-    amount: z.string().max(30), currency: z.enum(["USD", "EUR", "BAM"]), supplier: z.enum(["TADEX", "SHENGFENG"]) }).parse(input);
+  const value = importInvoiceInput.parse(input);
   const totalMinor = parseImportMoney(value.amount);
   db().transaction(() => {
     const file = getImportInvoiceFile(value.fileId);
     if (!file || file.containerId !== value.containerId) throw new Error("Faktura ne pripada ovom kontejneru.");
+    const data = getImportsOverview();
+    if (value.containerId === "new") {
+      const name = value.name || file.containerNumber || value.supplier+" "+value.number;
+      if (!name.trim() || data.containers.some(c=>c.name.toLowerCase()===name.trim().toLowerCase())) throw new Error("Oznaka kontejnera već postoji.");
+      value.containerId = randomUUID();
+      db().prepare("INSERT INTO import_containers(id,name,notes,status) VALUES(?,?,?,?)").run(value.containerId,name.trim(),"","planned");
+      file.containerId = value.containerId;
+      db().prepare("UPDATE import_invoice_files SET container_id=?,data_json=? WHERE id=?").run(value.containerId,JSON.stringify(file),file.fileId);
+    }
+    const previous = data.invoices.find(i=>i.containerId===value.containerId);
+    if (value.items?.some(r=>Math.abs(r.quantity*r.unitMinor-r.valueMinor)>r.quantity*.51+1)) throw new Error("Provjerite količinu, cijenu i iznos stavke.");
+    if (value.number && data.invoices.some(i=>i.containerId!==value.containerId && i.supplier===value.supplier && invoiceKey(i.number)===invoiceKey(value.number))) throw new Error("Faktura ovog dobavljača je već povezana.");
+    const assigned = data.allocations.filter(a=>a.containerId===value.containerId);
+    if (previous && assigned.length && invoiceKey(previous.number)!==invoiceKey(value.number)) throw new Error("Prvo uklonite raspored uplata za prethodnu fakturu.");
+    if (assigned.some(a=>{const p=data.payments.find(p=>p.id===a.paymentId);return !p || p.supplier!==value.supplier || (p.kind==="payment" && p.currency!==value.currency);})) throw new Error("Valuta ili dobavljač ne odgovara postojećim uplatama.");
+    if (data.containers.some(c=>c.id===value.containerId && c.supplier && c.supplier!==value.supplier)) throw new Error("Dobavljač ne odgovara kontejneru.");
     if (!db().prepare("SELECT id FROM import_containers WHERE id=?").get(value.containerId)) throw new Error("Kontejner nije pronađen.");
     const invoice: ImportInvoice = { containerId: value.containerId, fileId: file.fileId, filename: file.filename, number: value.number,
-      totalMinor, currency: value.currency, supplier: value.supplier, warning: file.warning };
+      totalMinor, currency: value.currency, supplier: value.supplier, warning: file.warning,
+      items: value.items ?? file.items, goodsMinor:file.goodsMinor, costs:value.costs ?? previous?.costs, printedTotal:file.totalMinor, containerNumber:file.containerNumber };
     db().prepare(`INSERT INTO import_container_invoices(container_id,file_id,data_json) VALUES(?,?,?)
       ON CONFLICT(container_id) DO UPDATE SET file_id=excluded.file_id,data_json=excluded.data_json`).run(value.containerId, value.fileId, JSON.stringify(invoice));
     audit("invoice_confirmed", invoice);
+    autoAllocate();
   }).immediate();
 }
 
@@ -199,6 +255,19 @@ export function removeImportInvoice(containerId: string) {
   db().transaction(() => {
     db().prepare("DELETE FROM import_container_invoices WHERE container_id=?").run(containerId);
     audit("invoice_unlinked", { containerId });
+  }).immediate();
+}
+
+// Backfill existing PDF lines without changing the accepted amount or allocating money.
+export function addMissingGoods(fileId: string, read: Pick<ImportInvoiceDraft,"items"|"goodsMinor"|"totalMinor"|"currency"|"supplier"|"number">) {
+  db().transaction(()=>{
+    const row = db().prepare("SELECT data_json FROM import_container_invoices WHERE file_id=?").get(fileId) as {data_json:string}|undefined;
+    if(!row) return;
+    const current = JSON.parse(row.data_json) as ImportInvoice;
+    if (current.items || !read.items?.length || current.currency!==read.currency || current.supplier!==read.supplier || invoiceKey(current.number)!==invoiceKey(read.number)) return;
+    const next = {...current, items:read.items,goodsMinor:read.goodsMinor,printedTotal:read.totalMinor};
+    db().prepare("UPDATE import_container_invoices SET data_json=? WHERE file_id=?").run(JSON.stringify(next),fileId);
+    audit("goods_read",{fileId,rows:read.items.length});
   }).immediate();
 }
 
@@ -211,6 +280,7 @@ export function classifyImportPayment(id: string, supplier: string) {
     if (db().prepare("SELECT 1 FROM import_allocations WHERE payment_id=? LIMIT 1").get(id)) throw new Error("Prvo uklonite raspored ove uplate.");
     db().prepare("UPDATE import_payments SET supplier_override=? WHERE id=?").run(supplier || null, id);
     audit("supplier_confirmed", { id, supplier });
+    autoAllocate();
   }).immediate();
 }
 
@@ -224,8 +294,12 @@ export function allocateImportPayment(input: unknown) {
       if (previous.payment_id !== value.paymentId || previous.container_id !== value.containerId || previous.amount_minor !== amount) throw new Error("Zahtjev je već iskorišten.");
       return;
     }
-    const payment = getImportsOverview().payments.find(p => p.id === value.paymentId);
+    const data = getImportsOverview();
+    const payment = data.payments.find(p => p.id === value.paymentId);
     if (!payment?.available || payment.ignored || !payment.supplier) throw new Error("Prvo potvrdite dobavljača dostupne uplate.");
+    const invoice = data.invoices.find(i=>i.containerId===value.containerId);
+    const owner = invoice?.supplier || data.containers.find(c=>c.id===value.containerId)?.supplier;
+    if ((owner && owner!==payment.supplier) || (invoice && payment.kind==="payment" && invoice.currency!==payment.currency)) throw new Error("Dobavljač ili valuta ne odgovara kontejneru.");
     if (amount > payment.amountMinor - payment.allocatedMinor) throw new Error("Iznos je veći od neraspoređenog dijela uplate.");
     if (!db().prepare("SELECT id FROM import_containers WHERE id=?").get(value.containerId)) throw new Error("Kontejner nije pronađen.");
     db().prepare("INSERT INTO import_allocations(id,payment_id,container_id,amount_minor,request_id) VALUES(?,?,?,?,?)")
@@ -239,6 +313,7 @@ export function removeImportAllocation(id: string) {
   db().transaction(() => {
     const previous = db().prepare("SELECT * FROM import_allocations WHERE id=?").get(id);
     if (!previous) return;
+    db().prepare("INSERT OR IGNORE INTO import_manual_payments(payment_id) SELECT payment_id FROM import_allocations WHERE id=?").run(id);
     db().prepare("DELETE FROM import_allocations WHERE id=?").run(id);
     audit("allocation_removed", previous);
   }).immediate();
@@ -253,6 +328,6 @@ export function claimImportSync(manual = false) {
 
 export function failImportSync(reason?: { phase: string; code: string; name: string }) {
   db().prepare("UPDATE import_sync SET lease_until=0,last_error=? WHERE id=1")
-    .run("Nalto trenutno nije dostupan. Prikazani su posljednji uspješno preuzeti podaci.");
+    .run((reason?.phase === "statements" ? "Obrada bankovnih izvoda nije uspjela." : reason?.phase === "store" ? "Podaci s izvoda nisu usklađeni." : "Nalto trenutno nije dostupan.")+" Prikazani su posljednji uspješno preuzeti podaci.");
   if (reason) audit("sync_failed", reason);
 }

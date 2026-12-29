@@ -1,9 +1,11 @@
 import "server-only";
 import path from "node:path";
-import { applyImportSnapshot, claimImportSync, failImportSync, getImportBankDocumentHashes } from "@/lib/import-payments";
+import { applyImportSnapshot, claimImportSync, failImportSync, getImportBankDocumentHashes, addMissingGoods, getImportsOverview } from "@/lib/import-payments";
 import { getImportPaymentsConfig } from "@/lib/import-payments-config";
 import { runImportProcess } from "@/lib/import-process";
 import { enrichImportBankPayments } from "@/lib/import-bank-statements";
+import { importInvoicePath } from "@/lib/import-invoice-upload";
+import { readImportGoods } from "@/lib/import-goods";
 
 export async function syncImportPayments(manual = false) {
   const config = getImportPaymentsConfig();
@@ -32,7 +34,13 @@ export async function syncImportPayments(manual = false) {
 declare global { var galagoImportPaymentsScheduler: ReturnType<typeof setInterval> | undefined; }
 export function startImportPaymentsScheduler() {
   if (globalThis.galagoImportPaymentsScheduler || !getImportPaymentsConfig()) return;
-  const tick = () => { void syncImportPayments().catch(() => console.error("Import payment sync unavailable")); };
+  const tick = () => { void syncImportPayments().then(async result=>{
+    if (result.skipped) return;
+    for(const invoice of getImportsOverview().invoices.filter(i=>!i.items).slice(0,5)){
+      try { addMissingGoods(invoice.fileId,await readImportGoods(importInvoicePath(invoice.fileId))); }
+      catch { console.error("Import invoice items unavailable"); }
+    }
+  }).catch(() => console.error("Import payment sync unavailable")); };
   tick();
   globalThis.galagoImportPaymentsScheduler = setInterval(tick, 30 * 60_000);
   globalThis.galagoImportPaymentsScheduler.unref();

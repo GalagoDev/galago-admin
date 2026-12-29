@@ -24,8 +24,8 @@ for (const scenario of [
   lib.saveImportContainer({name:scenario.name,notes:"Synthetic layout fixture",status:scenario.status});
   const container=lib.getImportsOverview().containers.find(c=>c.name===scenario.name);
   if(scenario.total){
-    const fileId=randomUUID();lib.addImportInvoiceFile({containerId:container.id,fileId,filename:"synthetic.pdf",number:"TEST-2026",totalMinor:Number(scenario.total)*100,currency:"USD",supplier:"TADEX",warning:""});
-    lib.saveImportInvoice({containerId:container.id,fileId,number:"TEST-2026",amount:scenario.total,currency:"USD",supplier:"TADEX"});
+    const fileId=randomUUID();lib.addImportInvoiceFile({containerId:container.id,fileId,filename:"synthetic.pdf",number:"TEST-"+scenario.name.slice(0,2),totalMinor:Number(scenario.total)*100,currency:"USD",supplier:"TADEX",warning:""});
+    lib.saveImportInvoice({containerId:container.id,fileId,number:"TEST-"+scenario.name.slice(0,2),amount:scenario.total,currency:"USD",supplier:"TADEX"});
     lib.allocateImportPayment({containerId:container.id,paymentId:"known",amount:scenario.paid,requestId:randomUUID()});
   }
 }
@@ -46,13 +46,15 @@ async function main() {
   await page.setViewportSize({width:1440,height:1000}); await page.goto(base+"/imports");
   await page.getByRole("heading",{name:"Uvozi",exact:true}).waitFor();
   const nav=page.getByRole("navigation",{name:"Glavna navigacija"});
-  assert.equal(await nav.getByRole("link").count(),5);
+  assert.equal(await nav.getByRole("link").count(),7);
+  const view=async name=>page.getByRole("navigation",{name:"Prikaz uvoza"}).getByRole("button",{name,exact:true}).click();
   for(const name of ["Pregled","Računi","Lager","Statistika","Reklame"])assert.equal(await nav.getByRole("link",{name,exact:true}).count(),0);
   await page.getByRole("button",{name:"Novi kontejner"}).click();
   await page.getByLabel("Kontejner / oznaka uvoza").fill("MSMU4017564");
   await page.getByLabel("Napomena / faktura").fill("Test container");
   await page.getByRole("button",{name:"Sačuvaj",exact:true}).click();
   await page.locator("summary").filter({hasText:"MSMU4017564"}).waitFor();
+  await view("Uplate");
   let row=page.locator("article").filter({hasText:"TEST-UNKNOWN-001"});
   await row.getByLabel("Dobavljač uplate").selectOption("SHENGFENG");
   await row.getByRole("button",{name:"Potvrdi dobavljača"}).click();
@@ -63,6 +65,7 @@ async function main() {
   await row.getByRole("button",{name:"Sačuvaj raspored"}).click();
   await row.getByText("Preostalo 3.499,50 USD").waitFor();
   await page.reload();
+  await view('Uplate');
   row=page.locator("article").filter({hasText:"TEST-UNKNOWN-001"});
   await row.getByText("Preostalo 3.499,50 USD").waitFor();
   await row.getByRole("button",{name:"Rasporedi",exact:true}).click();
@@ -72,10 +75,11 @@ async function main() {
   await page.getByRole("alert").filter({hasText:"veći od"}).waitFor();
   await row.getByRole("button",{name:"Rasporedi",exact:true}).click();
   await page.getByRole("button",{name:"Zatvori obavijest"}).click();
+  await view("Kontejneri");
   await page.locator("summary").filter({hasText:"MSMU4017564"}).click();
   await page.getByRole("button",{name:"Dodaj PDF fakturu"}).click();
   const {PDFDocument,StandardFonts}=require("pdf-lib");const pdf=await PDFDocument.create();const font=await pdf.embedFont(StandardFonts.Helvetica);const pdfPage=pdf.addPage();
-  ["SHENGFENG E-TEN","INVOICE NO: TEST-06","Goods Total USD 5000.00","TOTAL USD 6000.00"].forEach((text,index)=>pdfPage.drawText(text,{x:40,y:700-index*30,font,size:12}));
+  ["SHENGFENG E-TEN","INVOICE NO: TEST-06","1 Test Chair 20 $250.00 $5,000.00","Goods Total USD 5000.00","TOTAL USD 6000.00"].forEach((text,index)=>pdfPage.drawText(text,{x:40,y:700-index*30,font,size:12}));
   await page.getByLabel("PDF faktura",{exact:true}).setInputFiles({name:"test-invoice.pdf",mimeType:"application/pdf",buffer:Buffer.from(await pdf.save())});
   await page.getByRole("button",{name:"Potvrdi fakturu"}).waitFor();
   assert.equal(await page.getByLabel("Ukupan iznos fakture").inputValue(),"6000.00");
@@ -99,18 +103,27 @@ async function main() {
   const pdfLink=await page.getByRole("link",{name:"Otvori PDF",exact:true}).getAttribute("href");
   assert.equal((await context.request.get(base+pdfLink)).headers()["content-type"],"application/pdf");
   await partial.click();
-  fs.mkdirSync(path.join(root,"../outputs"),{recursive:true});
+  fs.mkdirSync(path.join(root,"../outputs/imports-v2"),{recursive:true});
   for(const width of [1440,1024,768,390,320]){
     await page.setViewportSize({width,height:1000});
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`no overflow at ${width}`);
-    await page.screenshot({path:path.join(root,`../outputs/imports-${width}.png`),fullPage:true});
-    await page.locator('section[aria-labelledby="container-heading"]').screenshot({path:path.join(root,`../outputs/import-containers-${width}.png`)});
+    for(const name of ["Dobavljači","Roba u dolasku","Uplate","Kontejneri"]){
+      await view(name);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+" overflow at "+width);
+      if(name==="Dobavljači"||name==="Roba u dolasku")await page.screenshot({path:path.join(root,"../outputs/imports-v2/"+name+"-"+width+".png")});
+    }
+    await page.screenshot({path:path.join(root,`../outputs/imports-v2/imports-${width}.png`),fullPage:true});
+    await page.locator('section[aria-labelledby="container-heading"]').screenshot({path:path.join(root,`../outputs/imports-v2/import-containers-${width}.png`)});
     if(width<1024){await page.getByRole("button",{name:"Otvori meni"}).click();assert.equal(await page.getByRole("navigation",{name:"Glavna navigacija"}).getByRole("link",{name:"Uvozi",exact:true}).count(),1);await page.getByRole("button",{name:"Zatvori meni",exact:true}).last().click();}
   }
   await page.setViewportSize({width:1440,height:1000});
+  await view("Roba u dolasku");
+  await page.getByText("Test Chair").waitFor();
+  await view("Uplate");
   await row.getByRole("button",{name:"Ukloni raspored"}).click();
   await row.getByText("Neraspoređeno",{exact:true}).waitFor();
+  await view("Kontejneri");
   assert.equal(await container.getByRole("progressbar").getAttribute("aria-valuenow"),"0");
+  await view("Uplate");
   await page.getByRole("tab",{name:/Provizije/}).click();
   await page.locator("article").getByText("26,26 KM",{exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),1);
@@ -118,4 +131,4 @@ async function main() {
   assert.deepEqual(errors,[]);
   console.log("Browser passed: navigation, supplier confirmation, container creation, allocation, persistence, over-allocation error, undo, fees, redirects and 1440/1024/768/390/320 layouts.");
 }
-main().catch(async e=>{console.error(e);if(page){await page.screenshot({path:path.join(root,"../outputs/imports-error.png"),fullPage:true});console.error((await page.locator("article").first().innerText()).slice(0,1500));}process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.kill("SIGTERM");await once(server,"exit");}require("../src/lib/db.ts").getDb().close();fs.rmSync(temp,{recursive:true,force:true});});
+main().catch(async e=>{console.error(e);if(page){await page.screenshot({path:path.join(root,"../outputs/imports-v2/imports-error.png"),fullPage:true});console.error((await page.locator("article").first().innerText()).slice(0,1500));}process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.kill("SIGTERM");await once(server,"exit");}require("../src/lib/db.ts").getDb().close();fs.rmSync(temp,{recursive:true,force:true});});

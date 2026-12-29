@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
       "./scripts/read-nalto-ananas-stock.php",
       "./scripts/read-import-invoice.mjs",
       "./node_modules/pdfjs-dist/legacy/build/pdf*.mjs",
+      "./node_modules/@napi-rs/canvas/**/*",
+      "./node_modules/@napi-rs/canvas-*/**/*",
     ],
   },
   experimental: {
