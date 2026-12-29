@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, Banknote, Package, Search, Upload } from "lucide-react";
-import { formatImportMoney as money, importSuppliers, type ImportCurrency, type ImportInvoice, type ImportSupplier, type ImportsOverview } from "@/lib/import-payments-types";
+import { formatImportMoney as money, importSuppliers, invoiceAdjustment, type ImportCurrency, type ImportInvoice, type ImportSupplier, type ImportsOverview } from "@/lib/import-payments-types";
 import { allocationConflicts, bankInvoiceNumber, landedCosts, pendingImports, supplierLedger, type PendingImport } from "@/lib/import-ledger";
 
 export const statuses = { planned: "Naručeno", production: "U proizvodnji", in_transit: "Na putu", received: "Zaprimljen" };
@@ -55,7 +55,7 @@ export function Suppliers({data,open,payments}:Props & {payments:(key:ImportSupp
       {invoices.map(i=>{
         if (!containers.some(c=>c.id===i.containerId)) return null;
         const conflicts=allocationConflicts(i,data);
-        const different=i.printedTotal && i.printedTotal!==i.totalMinor;
+        const different=i.printedTotal && i.printedTotal!==i.totalMinor && !invoiceAdjustment(i);
         if(!different && !conflicts.length) return null;
         return <button key={i.containerId} className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-left text-xs text-amber-200" onClick={()=>open(i.containerId)}>
           <strong>Faktura {i.number}</strong>
@@ -73,7 +73,7 @@ export function InvoiceLines({invoice,data}:{invoice:ImportInvoice;data:ImportsO
   const items=invoice.items??[];
   return <div className="border-t border-white/10 py-4">
     {allocationConflicts(invoice,data).map((a,k)=><p key={k} className="mb-2 text-sm text-amber-200">Ručni raspored: {money(a.amount,invoice.currency)} · Izvod: {a.number} · Faktura: {invoice.number}</p>)}
-    {invoice.printedTotal && invoice.printedTotal!==invoice.totalMinor ? <p className="mb-3 text-sm text-amber-200">Iznos na PDF-u: {money(invoice.printedTotal,invoice.currency)} · Sačuvano: {money(invoice.totalMinor,invoice.currency)}</p> : null}
+    {invoice.printedTotal && invoice.printedTotal!==invoice.totalMinor && !invoiceAdjustment(invoice) ? <p className="mb-3 text-sm text-amber-200">Iznos na PDF-u: {money(invoice.printedTotal,invoice.currency)} · Sačuvano: {money(invoice.totalMinor,invoice.currency)}</p> : null}
     <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-neutral-400">
       <span>Roba: {items.length?money(goods,invoice.currency):"Nema stavki"}</span>
       <span>Dodatni troškovi: {money(extra,"BAM")}</span>

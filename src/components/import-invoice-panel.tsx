@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, Clock3, FileText, LoaderCircle, Save, Upload, X, Plus, Trash2 } from "lucide-react";
-import { parseImportMoney, type ImportItem } from "@/lib/import-payments-types";
+import { invoiceAdjustment, parseImportMoney, type ImportItem } from "@/lib/import-payments-types";
 import type { ImportCommand } from "@/app/actions/imports";
 import { invoiceKey, type PendingImport } from "@/lib/import-ledger";
 import { formatImportMoney, importInvoiceProgress, importSuppliers, type ImportCurrency, type ImportInvoice, type ImportInvoiceDraft, type ImportsOverview, type ImportSupplier } from "@/lib/import-payments-types";
@@ -12,6 +12,9 @@ const buttonClass = "inline-flex min-h-11 items-center justify-center gap-2 roun
 
 export function ImportInvoiceProgress({ invoice, data }: { invoice: ImportInvoice; data: ImportsOverview }) {
   const progress = importInvoiceProgress(invoice, data);
+  const adjustment = invoiceAdjustment(invoice);
+  const difference = progress.paidMinor - progress.creditedMinor;
+  const money = (amount:number)=>formatImportMoney(amount,invoice.currency);
   const overpaid = progress.overpaidMinor > 0;
   const paid = progress.remainingMinor === 0 && !overpaid;
   const StatusIcon = overpaid ? AlertCircle : paid ? CheckCircle2 : progress.paidMinor > 0 ? Clock3 : Circle;
@@ -19,8 +22,8 @@ export function ImportInvoiceProgress({ invoice, data }: { invoice: ImportInvoic
   const statusColor = overpaid ? "text-amber-300" : paid ? "text-emerald-300" : "text-sky-200";
   const percent = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(progress.percent);
   const metrics = [
-    { label: "Iznos fakture", amount: invoice.totalMinor, color: "text-neutral-100" },
-    { label: "Uplaćeno", amount: progress.paidMinor, color: "text-neutral-100" },
+    { label: adjustment < 0 ? "Iznos nakon odbitka" : adjustment > 0 ? "Iznos s provizijom" : "Iznos fakture", amount: invoice.totalMinor, color: "text-neutral-100" },
+    { label: difference ? "Dobavljač primio" : "Uplaćeno", amount: progress.creditedMinor, color: "text-neutral-100" },
     { label: overpaid ? "Preplaćeno" : "Preostalo za uplatu", amount: overpaid ? progress.overpaidMinor : progress.remainingMinor, color: overpaid ? "text-amber-300" : paid ? "text-emerald-300" : "text-sky-200" },
   ];
   return <div className="w-full min-w-0 border-t border-white/10 pt-4">
@@ -30,6 +33,8 @@ export function ImportInvoiceProgress({ invoice, data }: { invoice: ImportInvoic
         <dd className={`min-w-0 break-words text-lg font-semibold tabular-nums [overflow-wrap:anywhere] sm:mt-1 sm:text-xl ${metric.color}`}>{formatImportMoney(metric.amount, invoice.currency)}</dd>
       </div>)}
     </dl>
+    {adjustment !== 0 && <p className="mt-2 text-xs text-neutral-400">Faktura: {money(invoice.totalMinor-adjustment)} · {adjustment<0?"Odbitak":"Provizija dobavljača"}: {money(Math.abs(adjustment))}</p>}
+    {difference > 0 && <p className="mt-2 text-xs text-amber-200">Poslano po izvodu: {money(progress.paidMinor)} · Razlika: {money(difference)}</p>}
     <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
       <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${statusColor}`}><StatusIcon size={15} className="shrink-0" />{status}</span>
       <div role="progressbar" aria-label="Plaćenost fakture" aria-valuenow={Math.min(100, progress.percent)} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${percent}%`} className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-white/10"><div style={{ width: `${Math.min(100, progress.percent)}%` }} className={`h-full transition-[width] ${overpaid ? "bg-amber-400" : paid ? "bg-emerald-400" : "bg-sky-400"}`} /></div>

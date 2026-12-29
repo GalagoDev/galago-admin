@@ -59,6 +59,12 @@ export type ImportInvoice = {
   containerNumber?: string;
   printedTotal?: number | null;
   goodsMinor?: number;
+  // Verified PDF terms. A credit shortfall belongs to one transfer, not every installment.
+  settlement?: {
+    adjustmentMinor?: number;
+    references?: string[];
+    credit?: {paymentId: string; sentMinor: number; receivedMinor: number};
+  };
 };
 export type ImportInvoiceDraft = Omit<ImportInvoice, "totalMinor" | "currency" | "supplier"> & {
   totalMinor: number | null;
@@ -93,19 +99,34 @@ export type ImportsOverview = {
   companyId: string | null;
 };
 
+export function creditedAmount(invoice: ImportInvoice, paymentId: string, amount: number) {
+  const credit = invoice.settlement?.credit;
+  if (credit && credit.paymentId === paymentId && credit.sentMinor === amount &&
+      Number.isSafeInteger(credit.receivedMinor) && credit.receivedMinor > 0 && credit.receivedMinor <= amount) return credit.receivedMinor;
+  return amount;
+}
+
+export function invoiceAdjustment(invoice: ImportInvoice) {
+  const adjustment = invoice.settlement?.adjustmentMinor;
+  return adjustment && invoice.printedTotal && invoice.printedTotal + adjustment === invoice.totalMinor ? adjustment : 0;
+}
+
 export function importInvoiceProgress(invoice: ImportInvoice, data: Pick<ImportsOverview, "payments" | "allocations">) {
   const payments = new Map(data.payments.map(p => [p.id, p]));
-  let paidMinor = 0;
+  let paidMinor = 0, creditedMinor = 0;
   let excluded = 0;
   for (const a of data.allocations) {
     if (a.containerId !== invoice.containerId) continue;
     const p = payments.get(a.paymentId);
     if (!p || p.kind !== "payment") continue;
-    if (p.available && !p.ignored && p.supplier === invoice.supplier && p.currency === invoice.currency) paidMinor += a.amountMinor;
+    if (p.available && !p.ignored && p.supplier === invoice.supplier && p.currency === invoice.currency) {
+      paidMinor += a.amountMinor;
+      creditedMinor += creditedAmount(invoice, p.id, a.amountMinor);
+    }
     else excluded++;
   }
-  return { paidMinor, remainingMinor: Math.max(0, invoice.totalMinor - paidMinor), overpaidMinor: Math.max(0, paidMinor - invoice.totalMinor),
-    percent: invoice.totalMinor > 0 ? Math.round(paidMinor / invoice.totalMinor * 1000) / 10 : 0, excluded };
+  return { paidMinor, creditedMinor, remainingMinor: Math.max(0, invoice.totalMinor - creditedMinor), overpaidMinor: Math.max(0, creditedMinor - invoice.totalMinor),
+    percent: invoice.totalMinor > 0 ? Math.round(creditedMinor / invoice.totalMinor * 1000) / 10 : 0, excluded };
 }
 
 export function formatImportMoney(minor: number, currency: ImportCurrency) {

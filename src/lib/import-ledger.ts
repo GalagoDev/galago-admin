@@ -1,4 +1,4 @@
-import { importInvoiceProgress, type ImportInvoice, type ImportPayment, type ImportsOverview, type ImportSupplier, type ImportCurrency } from "./import-payments-types";
+import { creditedAmount, importInvoiceProgress, type ImportInvoice, type ImportPayment, type ImportsOverview, type ImportSupplier, type ImportCurrency } from "./import-payments-types";
 
 export const invoiceKey = (s: string) => s.trim().toUpperCase().replace(/\s*([/-])\s*/g, "$1");
 
@@ -16,6 +16,10 @@ export function sameSupplier(p: ImportPayment, i: ImportInvoice) {
   return p.available && !p.ignored && p.kind === "payment" && p.supplier === i.supplier && p.currency === i.currency;
 }
 
+export function matchesInvoice(i: ImportInvoice, ref: string) {
+  return !!ref && (invoiceKey(i.number) === ref || !!i.settlement?.references?.some(alias => invoiceKey(alias) === ref));
+}
+
 export type PendingImport = {
   key: string; supplier: ImportSupplier; currency: ImportCurrency; reference: string;
   amount: number; count: number; date: string; stock: ImportsOverview["stockReferences"];
@@ -27,7 +31,7 @@ export function pendingImports(data: ImportsOverview) {
   for (const p of data.payments) {
     if (!p.available || p.ignored || !p.supplier || p.kind !== "payment" || p.amountMinor <= p.allocatedMinor) continue;
     const reference = bankInvoiceNumber(p.reference);
-    if (reference && data.invoices.some(i => sameSupplier(p, i) && invoiceKey(i.number) === reference)) continue;
+    if (reference && data.invoices.some(i => sameSupplier(p, i) && matchesInvoice(i,reference))) continue;
     const key = JSON.stringify([p.supplier, p.currency, reference || p.id]);
     let group = groups.get(key);
     if (!group) {
@@ -51,7 +55,7 @@ export function allocationConflicts(i: ImportInvoice, data: ImportsOverview) {
     const p=data.payments.find(p=>p.id===a.paymentId);
     if(!p || !sameSupplier(p,i)) return [];
     const number=bankInvoiceNumber(p.reference);
-    return number && number!==invoiceKey(i.number) ? [{number,amount:a.amountMinor}] : [];
+    return number && !matchesInvoice(i,number) ? [{number,amount:a.amountMinor}] : [];
   });
 }
 
@@ -64,16 +68,17 @@ export function automaticLinks(data: ImportsOverview) {
     const ref = bankInvoiceNumber(p.reference);
     // A split transfer can cite just the first invoice in the description.
     if (!ref || /\b(?:INVOICES|FAKTURE|FAKTURA\s+I)\b/i.test(p.reference) || /\d{4,}\/\d{4,}/.test(ref)) continue;
-    const key = JSON.stringify([p.supplier,p.currency,ref]);
+    const matches = data.invoices.filter(i => sameSupplier(p,i) && matchesInvoice(i,ref));
+    if (matches.length !== 1) continue;
+    const key = matches[0].containerId;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(p);
   }
   for (const invoice of data.invoices) {
-    const number = invoiceKey(invoice.number);
-    const group = groups.get(JSON.stringify([invoice.supplier,invoice.currency,number]));
-    if (!group || data.invoices.filter(i => i.supplier === invoice.supplier && invoiceKey(i.number) === number).length !== 1) continue;
+    const group = groups.get(invoice.containerId);
+    if (!group) continue;
     const progress = importInvoiceProgress(invoice,data);
-    if (progress.excluded || group.reduce((acc,p) => acc+p.amountMinor,0) > progress.remainingMinor) continue;
+    if (progress.excluded || group.reduce((acc,p) => acc+creditedAmount(invoice,p.id,p.amountMinor),0) > progress.remainingMinor) continue;
     for (const p of group) links.push({ paymentId: p.id, containerId: invoice.containerId, amountMinor: p.amountMinor });
   }
   return links;
@@ -103,7 +108,7 @@ export function landedCosts(i: ImportInvoice, data: ImportsOverview) {
     if (a.containerId !== i.containerId) continue;
     const p = payments.get(a.paymentId);
     if (!p || !sameSupplier(p,i) || !p.bamMinor) continue;
-    foreign += a.amountMinor;
+    foreign += creditedAmount(i,p.id,a.amountMinor);
     km += Math.round(p.bamMinor * (a.amountMinor/p.amountMinor));
   }
   const rate = i.currency === "BAM" ? 1 : costs?.rate || (foreign === i.totalMinor ? km / foreign : 0);

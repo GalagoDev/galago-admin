@@ -7,7 +7,7 @@ import { formatImportMoney, importSuppliers, type ImportContainer, type ImportCu
 import { ImportInvoiceEditor, ImportInvoiceProgress } from "@/components/import-invoice-panel";
 
 import { Suppliers, Incoming, InvoiceLines, Preparations, statuses } from "@/components/imports-overview";
-import { bankInvoiceNumber, invoiceKey, sameSupplier, pendingImports, type PendingImport } from "@/lib/import-ledger";
+import { bankInvoiceNumber, matchesInvoice, sameSupplier, pendingImports, type PendingImport } from "@/lib/import-ledger";
 import { importInvoiceProgress } from "@/lib/import-payments-types";
 
 const inputClass = "min-h-11 w-full min-w-0 rounded-md border border-white/15 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 focus:border-sky-300 focus:outline-none";
@@ -49,7 +49,7 @@ function PaymentRow({ payment, data, run, pending }: { payment: ImportPayment; d
   const allocations = data.allocations.filter(a => a.paymentId === payment.id);
   const remaining = payment.amountMinor - payment.allocatedMinor;
   const ref = bankInvoiceNumber(payment.reference);
-  const candidates = data.invoices.filter(i=>sameSupplier(payment,i) && importInvoiceProgress(i,data).remainingMinor >= remaining && (ref ? invoiceKey(i.number)===ref : importInvoiceProgress(i,data).remainingMinor===remaining));
+  const candidates = data.invoices.filter(i=>sameSupplier(payment,i) && importInvoiceProgress(i,data).remainingMinor >= remaining && (ref ? matchesInvoice(i,ref) : importInvoiceProgress(i,data).remainingMinor===remaining));
   const suggestion = remaining>0 && candidates.length===1 ? candidates[0] : null;
   const pdf = payment.fileId && data.companyId
     ? `https://olive-eagle-665977.hostingersite.com/?company=${encodeURIComponent(data.companyId)}&report=finance&finance_file=${encodeURIComponent(payment.fileId)}` : null;

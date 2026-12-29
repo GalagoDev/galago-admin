@@ -313,7 +313,8 @@ export function saveImportInvoice(input: unknown) {
     if (!db().prepare("SELECT id FROM import_containers WHERE id=?").get(value.containerId)) throw new Error("Kontejner nije pronađen.");
     const invoice: ImportInvoice = { containerId: value.containerId, fileId: file.fileId, filename: file.filename, number: value.number,
       totalMinor, currency: value.currency, supplier: value.supplier, warning: file.warning,
-      items: value.items ?? file.items, goodsMinor:file.goodsMinor ?? previous?.goodsMinor, costs:value.costs ?? previous?.costs, printedTotal:file.totalMinor, containerNumber:file.containerNumber };
+      items: value.items ?? file.items, goodsMinor:file.goodsMinor ?? previous?.goodsMinor, costs:value.costs ?? previous?.costs, printedTotal:file.totalMinor, containerNumber:file.containerNumber,
+      settlement: file.supplier===value.supplier && file.currency===value.currency && invoiceKey(file.number)===invoiceKey(value.number) ? file.settlement : undefined };
     db().prepare(`INSERT INTO import_container_invoices(container_id,file_id,data_json) VALUES(?,?,?)
       ON CONFLICT(container_id) DO UPDATE SET file_id=excluded.file_id,data_json=excluded.data_json`).run(value.containerId, value.fileId, JSON.stringify(invoice));
     audit("invoice_confirmed", invoice);

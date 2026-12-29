@@ -151,6 +151,23 @@ async function main() {
   assert.equal(original.status,200); assert.equal(original.headers.get("cache-control"),"private, no-store");
   await assert.rejects(()=>uploadImportInvoice(containers[1].id,new File(["not a PDF"],"bad.pdf")),/ispravan PDF/);
   const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks,pendingImports}=require("../src/lib/import-ledger.ts");
+  const {invoiceAdjustment}=require("../src/lib/import-payments-types.ts");
+  const confirmed={supplier:"HUIDA",currency:"EUR",number:"NEW-1234",containerId:"shipment",totalMinor:105000,printedTotal:100000,
+    settlement:{references:["OLD-1234"],adjustmentMinor:5000,credit:{paymentId:"advance",sentMinor:40000,receivedMinor:39500}}};
+  const confirmedTransfer=payment("advance",{supplier:"HUIDA",currency:"EUR",amountMinor:40000,reference:"P/I No. OLD-1234",available:true,allocatedMinor:40000});
+  const proof={invoices:[confirmed],payments:[confirmedTransfer],allocations:[{containerId:"shipment",amountMinor:40000,paymentId:"advance"}]};
+  assert.equal(invoiceAdjustment(confirmed),5000);
+  assert.equal(invoiceAdjustment({...confirmed,totalMinor:90000}),0);
+  assert.equal(importInvoiceProgress(confirmed,proof).creditedMinor,39500);
+  assert.deepEqual(supplierLedger(proof,"HUIDA","EUR"),{invoiced:105000,paid:40000,remaining:65500,advances:0,overpaid:0});
+  const nextPart={...confirmedTransfer,id:"balance",allocatedMinor:0,amountMinor:65500,reference:"P/I No. NEW-1234"};
+  const unlinked={invoices:[confirmed],payments:[{...confirmedTransfer,allocatedMinor:0},nextPart],allocations:[]};
+  const links=automaticLinks(unlinked);
+  assert.equal(links.length,2);
+  assert.equal(importInvoiceProgress(confirmed,{...unlinked,allocations:links}).remainingMinor,0);
+  assert.equal(automaticLinks({...unlinked,payments:[...unlinked.payments,{...nextPart,id:"over",amountMinor:1}]}).length,0);
+  assert.deepEqual(automaticLinks({...unlinked,invoices:[confirmed,{...confirmed,containerId:"ambiguous"}]}),[]);
+  assert.equal(importInvoiceProgress(confirmed,{...proof,allocations:[]}).remainingMinor,105000);
   const huida="Proforma Invoice P/I No.: IN-HL2611338 Partial payment-HUIDA IMPORT AND EXPORT CO. LIMITED";
   const bolen="Order No: KJ20261125 Partial payment-Langfang Bolen Furniture Co.,Ltd.";
   assert.equal(bankInvoiceNumber(huida),"IN-HL2611338");
