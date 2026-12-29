@@ -67,10 +67,12 @@ function invoiceDetails(form:FormData){
   return {items,costs:{rate:Number(rateText),freight:cost("freight"),customs:cost("customs"),forwarding:cost("forwarding"),other:cost("other")}};
 }
 
-export function ImportInvoiceEditor({ containerId, invoice, run, pending, close }: {
+export function ImportInvoiceEditor({ containerId, invoice, run, pending, close, choices=[] }: {
+  choices?: ImportsOverview["containers"];
   containerId: string; invoice?: ImportInvoice; run: (command: ImportCommand) => Promise<boolean>; pending: boolean; close: () => void;
 }) {
   const [draft, setDraft] = useState<ImportInvoiceDraft | null>(invoice || null);
+  const [target,setTarget]=useState(containerId);
   const [uploading, setUploading] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState("");
@@ -84,6 +86,7 @@ export function ImportInvoiceEditor({ containerId, invoice, run, pending, close 
       const response = await fetch("/api/imports/invoice", { method: "POST", body: form });
       const result = await response.json();
       if (!response.ok || !result.draft) throw new Error(result.error || "Faktura nije učitana.");
+      setTarget(containerId);
       setDraft(result.draft);
     } catch (e) { setError(e instanceof Error ? e.message : "Veza je prekinuta."); }
     finally { setUploading(false); busy.current = false; }
@@ -96,13 +99,19 @@ export function ImportInvoiceEditor({ containerId, invoice, run, pending, close 
       event.preventDefault(); const form = new FormData(event.currentTarget);
       setError("");
       try {
-      if (await run({ action: "saveInvoice", containerId, fileId: draft.fileId, name:String(form.get("name")||""), ...invoiceDetails(form), number: String(form.get("number")), amount: String(form.get("amount")),
+      if (await run({ action: "saveInvoice", containerId:target, fileId: draft.fileId, name:String(form.get("name")||""), ...invoiceDetails(form), number: String(form.get("number")), amount: String(form.get("amount")),
         currency: String(form.get("currency")) as ImportCurrency, supplier: String(form.get("supplier")) as ImportSupplier })) close();
       } catch(e) {setError(e instanceof Error ? e.message : "Provjerite iznose.");}
     }}>
       <a href={`/api/imports/invoice/${draft.fileId}`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 break-all text-sm text-sky-200 sm:col-span-2"><FileText size={16} className="shrink-0" />{draft.filename}</a>
       {draft.warning && <p className="text-xs text-amber-200 sm:col-span-2">{draft.warning}</p>}
-      {containerId==="new" && <label className="space-y-1 text-xs text-neutral-400 sm:col-span-2">Novi kontejner<input className={inputClass} name="name" maxLength={80} required defaultValue={draft.containerNumber||draft.filename.replace(/\.pdf$/i,"").slice(0,80)}/></label>}
+      {containerId==="new" && choices.length>0 && <label className="min-w-0 text-xs text-neutral-400 sm:col-span-2">Poveži s kontejnerom
+        <select className={inputClass} value={target} onChange={e=>setTarget(e.target.value)}>
+          <option value="new">Novi kontejner</option>
+          {choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </label>}
+      {target==="new" && <label className="space-y-1 text-xs text-neutral-400 sm:col-span-2">Naziv kontejnera<input className={inputClass} name="name" maxLength={80} required defaultValue={draft.containerNumber||draft.filename.replace(/\.pdf$/i,"").slice(0,80)}/></label>}
       <label className="space-y-2 text-xs text-neutral-400"><span>Dobavljač fakture</span><select className={inputClass} name="supplier" required defaultValue={draft.supplier || ""}><option value="">Odaberi dobavljača</option>{Object.entries(importSuppliers).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
       <label className="space-y-2 text-xs text-neutral-400"><span>Broj fakture</span><input className={inputClass} name="number" maxLength={100} defaultValue={draft.number} /></label>
       <label className="space-y-2 text-xs text-neutral-400"><span>Ukupan iznos fakture</span><input className={inputClass} name="amount" inputMode="decimal" required defaultValue={draft.totalMinor ? (draft.totalMinor / 100).toFixed(2) : ""} /></label>

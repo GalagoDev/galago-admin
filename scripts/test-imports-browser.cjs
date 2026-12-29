@@ -127,8 +127,20 @@ async function main() {
   await page.getByRole("tab",{name:/Provizije/}).click();
   await page.locator("article").getByText("26,26 KM",{exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),1);
+  await page.getByRole("button",{name:"Dodaj fakturu",exact:true}).click();
+  const quick=await PDFDocument.create(),sheet=quick.addPage();
+  ["HK TADEX TRADE CO.","INVOICE NO.: 202602-GLG","1 Test Cabinet 80 $12.50 $1,000.00","Goods Total $1,000.00","TOTAL USD 1,000.00"].forEach((s,i)=>sheet.drawText(s,{x:20,y:700-i*36,size:14}));
+  await page.getByLabel("PDF faktura",{exact:true}).setInputFiles({name:"tadex-box.pdf",mimeType:"application/pdf",buffer:Buffer.from(await quick.save())});
+  await page.getByLabel("Poveži s kontejnerom").selectOption({label:"06 Kontejner bez fakture sa duzim nazivom za provjeru mobilnog prikaza"});
+  await page.getByText("Kurs i dodatni troškovi van fakture (KM)").click();
+  await page.getByLabel("Kurs (KM)",{exact:true}).fill("1,8");
+  await page.getByLabel("Prevoz",{exact:true}).fill("200");
+  await page.getByRole("button",{name:"Potvrdi fakturu"}).click();
+  await page.getByRole("cell",{name:"25,00 KM",exact:true}).waitFor();
+  await view("Roba u dolasku");
+  assert.equal(await page.getByText("Test Cabinet").count(),0,"received container excluded");
   for(const route of ["/","/stats","/stats/today","/inventory","/receipts","/reklame"]){const response=await context.request.get(base+route,{maxRedirects:0});assert.equal(response.status(),307,`${route} redirects`);assert.equal(response.headers().location,"/orders");}
   assert.deepEqual(errors,[]);
   console.log("Browser passed: navigation, supplier confirmation, container creation, allocation, persistence, over-allocation error, undo, fees, redirects and 1440/1024/768/390/320 layouts.");
 }
-main().catch(async e=>{console.error(e);if(page){await page.screenshot({path:path.join(root,"../outputs/imports-v2/imports-error.png"),fullPage:true});console.error((await page.locator("article").first().innerText()).slice(0,1500));}process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.kill("SIGTERM");await once(server,"exit");}require("../src/lib/db.ts").getDb().close();fs.rmSync(temp,{recursive:true,force:true});});
+main().catch(async e=>{console.error(e);if(page){await page.screenshot({path:path.join(root,"../outputs/imports-v2/imports-error.png"),fullPage:true});}process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.kill("SIGTERM");await once(server,"exit");}require("../src/lib/db.ts").getDb().close();fs.rmSync(temp,{recursive:true,force:true});});

@@ -222,13 +222,16 @@ export function saveImportInvoice(input: unknown) {
   const totalMinor = parseImportMoney(value.amount);
   db().transaction(() => {
     const file = getImportInvoiceFile(value.fileId);
-    if (!file || file.containerId !== value.containerId) throw new Error("Faktura ne pripada ovom kontejneru.");
+    if (!file || (file.containerId !== "new" && file.containerId !== value.containerId)) throw new Error("Faktura ne pripada ovom kontejneru.");
     const data = getImportsOverview();
+    if (file.containerId === "new" && data.invoices.some(i=>i.containerId===value.containerId)) throw new Error("Kontejner već ima fakturu. Otvorite kontejner za izmjenu.");
     if (value.containerId === "new") {
       const name = value.name || file.containerNumber || value.supplier+" "+value.number;
       if (!name.trim() || data.containers.some(c=>c.name.toLowerCase()===name.trim().toLowerCase())) throw new Error("Oznaka kontejnera već postoji.");
       value.containerId = randomUUID();
       db().prepare("INSERT INTO import_containers(id,name,notes,status) VALUES(?,?,?,?)").run(value.containerId,name.trim(),"","planned");
+    }
+    if(file.containerId==="new"){
       file.containerId = value.containerId;
       db().prepare("UPDATE import_invoice_files SET container_id=?,data_json=? WHERE id=?").run(value.containerId,JSON.stringify(file),file.fileId);
     }
@@ -242,7 +245,7 @@ export function saveImportInvoice(input: unknown) {
     if (!db().prepare("SELECT id FROM import_containers WHERE id=?").get(value.containerId)) throw new Error("Kontejner nije pronađen.");
     const invoice: ImportInvoice = { containerId: value.containerId, fileId: file.fileId, filename: file.filename, number: value.number,
       totalMinor, currency: value.currency, supplier: value.supplier, warning: file.warning,
-      items: value.items ?? file.items, goodsMinor:file.goodsMinor, costs:value.costs ?? previous?.costs, printedTotal:file.totalMinor, containerNumber:file.containerNumber };
+      items: value.items ?? file.items, goodsMinor:file.goodsMinor ?? previous?.goodsMinor, costs:value.costs ?? previous?.costs, printedTotal:file.totalMinor, containerNumber:file.containerNumber };
     db().prepare(`INSERT INTO import_container_invoices(container_id,file_id,data_json) VALUES(?,?,?)
       ON CONFLICT(container_id) DO UPDATE SET file_id=excluded.file_id,data_json=excluded.data_json`).run(value.containerId, value.fileId, JSON.stringify(invoice));
     audit("invoice_confirmed", invoice);

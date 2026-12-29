@@ -150,7 +150,11 @@ async function main() {
   const original=await download.GET(new Request("https://test.local"),{params:Promise.resolve({id:draft.fileId})});
   assert.equal(original.status,200); assert.equal(original.headers.get("cache-control"),"private, no-store");
   await assert.rejects(()=>uploadImportInvoice(containers[1].id,new File(["not a PDF"],"bad.pdf")),/ispravan PDF/);
-  const {bankInvoiceNumber,supplierLedger,landedCosts}=require("../src/lib/import-ledger.ts");
+  const {bankInvoiceNumber,supplierLedger,landedCosts,automaticLinks}=require("../src/lib/import-ledger.ts");
+  const splitTransfer="INVOICE NO:20261212 Partial payment of invoices-SHENGFENG E-TEN";
+  assert.equal(bankInvoiceNumber(splitTransfer),"20261212");
+  assert.deepEqual(automaticLinks({allocations:[],payments:[payment("multi",{reference:splitTransfer,available:true,supplier:"SHENGFENG"})],
+    invoices:[{number:"20261212",supplier:"SHENGFENG",currency:"USD",totalMinor:600000}]}),[]);
   assert.equal(bankInvoiceNumber("123456789 · PART OF INVOICE NO:20260901-SHENGFENG E-TEN"),"20260901");
   assert.equal(bankInvoiceNumber("INVOICE NO.: 202602-GLG -HK TADEX"),"202602-GLG");
   assert.equal(bankInvoiceNumber("INVOICE NO.202602-GLG Partial payment-HK TADEX"),"202602-GLG");
@@ -189,6 +193,15 @@ async function main() {
   lib.removeImportAllocation(posted.allocations[0].id);
   lib.applyImportSnapshot(afterInvoice,"company-a");assert.equal(lib.getImportsOverview().allocations.length,1);
   assert.throws(()=>lib.allocateImportPayment({containerId:newContainer.id,paymentId:"reversal",requestId:randomUUID(),amount:"1"}));
+  const extraId=randomUUID();
+  lib.addImportInvoiceFile({containerId:"new",fileId:extraId,filename:"second.pdf",supplier:"TADEX",number:"202603-GLG",totalMinor:40000,currency:"USD",warning:""});
+  const extra={containerId:newContainer.id,fileId:extraId,supplier:"TADEX",number:"202603-GLG",amount:"400",currency:"USD"};
+  assert.throws(()=>lib.saveImportInvoice(extra),/već ima/);
+  const existing=lib.getImportsOverview().containers.find(c=>c.id!==newContainer.id);
+  lib.saveImportInvoice({...extra,containerId:existing.id});
+  assert.equal(lib.getImportsOverview().containers.length,2);
+  assert.equal(lib.getImportInvoiceFile(extraId).containerId,existing.id);
+  assert.equal(importInvoiceProgress(lib.getImportsOverview().invoices.find(i=>i.containerId===existing.id),lib.getImportsOverview()).paidMinor,40000);
   console.log("Imports passed: permissions, snapshots, PDF parsing, storno, references, advances, automatic installments, cost basis and manual undo.");
   database.close();
 }

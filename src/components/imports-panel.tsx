@@ -164,7 +164,7 @@ export function ImportsPanel({ initial }: { initial: ImportsOverview }) {
       {(!data.configured || data.error) && <p role="alert" className="mt-4 text-sm text-amber-200">{data.error || "Nalto izvor uplata nije povezan."}</p>}
       {editor && <ContainerForm key={editor === "new" ? "new" : editor.id} initial={editor === "new" ? null : editor} pending={pending} run={run} close={() => setEditor(null)} />}
 
-      {invoiceEditor==="new" && <ImportInvoiceEditor key="new" containerId="new" pending={pending} run={run} close={()=>setInvoiceEditor(null)}/>}
+      {invoiceEditor==="new" && <ImportInvoiceEditor key="new" containerId="new" choices={data.containers.filter(c=>!data.invoices.some(i=>i.containerId===c.id))} pending={pending} run={run} close={()=>setInvoiceEditor(null)}/>}
       <nav aria-label="Prikaz uvoza" className="mt-4 grid grid-cols-2 gap-x-1 border-b border-white/10 sm:flex sm:gap-x-5">
         {(Object.keys(pages) as Array<keyof typeof pages>).map(k=><button key={k} aria-pressed={page===k} onClick={()=>setPage(k)} className={`min-h-12 border-b-2 px-1 text-sm font-medium ${page===k?"border-sky-300 text-sky-200":"border-transparent text-neutral-400 hover:text-white"}`}>{pages[k]}</button>)}
       </nav>

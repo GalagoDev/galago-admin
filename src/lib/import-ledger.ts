@@ -4,10 +4,10 @@ export const invoiceKey = (s: string) => s.trim().toUpperCase().replace(/\s*([/-
 
 export function bankInvoiceNumber(reference: string) {
   const text = reference.toUpperCase().replace(/-(?:SHENGFENG?|HK TADEX|TADEX)\b.*$/, "");
-  const refs = [...text.matchAll(/\b(?:INVOICE|INV\.?|P\/I|FAKTURA)\s*(?:(?:NO\.?|NUMBER|BR\.?|#)\s*)?[:：]?\s*([A-Z0-9]+(?:[-/][A-Z0-9]+)*)/g)];
+  const refs = [...text.matchAll(/\b(?:INVOICE|INV|P\/I|FAKTURA)\b\.?\s*(?:(?:NO\.?|NUMBER|BR\.?|#)\s*)?[:：]?\s*([A-Z0-9]+(?:[-/][A-Z0-9]+)*)/g)];
   if (refs.length !== 1 || !/\d/.test(refs[0][1]) || refs[0][1].length < 4) return "";
   const trailing = text.slice((refs[0].index ?? 0) + refs[0][0].length);
-  if (/^\s*(?:[-/,&+]\s*|AND\s+|I\s+)?[A-Z]*\d|^\.\d/.test(trailing)) return "";
+  if (/^\s*(?:[-/,&+;]\s*|AND\s+|I\s+)?[A-Z]*\d|^\.\d/.test(trailing)) return "";
   return refs[0][1];
 }
 
@@ -31,7 +31,8 @@ export function automaticLinks(data: ImportsOverview) {
   for (const p of data.payments) {
     if (!p.available || p.ignored || p.kind !== "payment" || p.allocatedMinor || !p.supplier) continue;
     const ref = bankInvoiceNumber(p.reference);
-    if (!ref) continue;
+    // A split transfer can cite just the first invoice in the description.
+    if (!ref || /\b(?:INVOICES|FAKTURE|FAKTURA\s+I)\b/i.test(p.reference) || /\d{4,}\/\d{4,}/.test(ref)) continue;
     const key = JSON.stringify([p.supplier,p.currency,ref]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(p);
